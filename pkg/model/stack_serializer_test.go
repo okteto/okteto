@@ -76,7 +76,7 @@ func TestTranslateHealthcheckCurlToHttp(t *testing.T) {
 		},
 		{
 			name:         "Readiness",
-			test:         []string{"curl https://0.0.0.0:8080/readiness"},
+			test:         []string{"curl http://0.0.0.0:8080/readiness"},
 			expectedTest: HealtcheckTest{},
 			expectedHTTP: HTTPHealtcheck{Path: "/readiness", Port: int32(8080)},
 		},
@@ -85,6 +85,12 @@ func TestTranslateHealthcheckCurlToHttp(t *testing.T) {
 			test:         []string{"curl http://0.0.0.0:4572/a/path/exists"},
 			expectedTest: HealtcheckTest{},
 			expectedHTTP: HTTPHealtcheck{Path: "/a/path/exists", Port: int32(4572)},
+		},
+		{
+			name:         "CurlBehindAShell",
+			test:         []string{"sh", "-c", "curl -f http://0.0.0.0:8080/health || exit 1"},
+			expectedTest: HealtcheckTest{},
+			expectedHTTP: HTTPHealtcheck{Path: "/health", Port: int32(8080)},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -95,8 +101,56 @@ func TestTranslateHealthcheckCurlToHttp(t *testing.T) {
 			if !reflect.DeepEqual(check.Test, tc.expectedTest) {
 				t.Fatalf("expected %v but got %v", tc.expectedTest, check.Test)
 			}
-			if !reflect.DeepEqual(check.Test, tc.expectedTest) {
+			if !reflect.DeepEqual(check.HTTP, &tc.expectedHTTP) {
 				t.Fatalf("expected %v but got %v", tc.expectedHTTP, check.HTTP)
+			}
+		})
+	}
+}
+
+func Test_translateHealtcheckCurlToHTTPKeepsHTTPSCheck(t *testing.T) {
+	test := HealtcheckTest{"curl", "-f", "https://localhost:8443/healthz"}
+	check := HealthCheck{Test: test}
+
+	translateHealtcheckCurlToHTTP(&check)
+
+	require.Nil(t, check.HTTP)
+	require.Equal(t, test, check.Test)
+}
+
+// A CMD-SHELL healthcheck that relies on shell syntax must keep its shell, otherwise the
+// operators are passed to the command as arguments and the probe can never pass (#5164).
+func Test_ShellHealthcheckInStack(t *testing.T) {
+	tests := []struct {
+		name     string
+		manifest []byte
+		expected HealtcheckTest
+	}{
+		{
+			name:     "or-else keeps its shell",
+			manifest: []byte("services:\n  db:\n    image: postgres:16-alpine\n    healthcheck:\n      test: [\"CMD-SHELL\", \"pg_isready -U postgres || exit 1\"]"),
+			expected: HealtcheckTest{"sh", "-c", "pg_isready -U postgres || exit 1"},
+		},
+		{
+			name:     "pipe keeps its shell",
+			manifest: []byte("services:\n  cache:\n    image: redis\n    healthcheck:\n      test: [\"CMD-SHELL\", \"redis-cli ping | grep PONG\"]"),
+			expected: HealtcheckTest{"sh", "-c", "redis-cli ping | grep PONG"},
+		},
+		{
+			name:     "command without shell syntax stays an exec form",
+			manifest: []byte("services:\n  web:\n    image: nginx\n    healthcheck:\n      test: [\"CMD-SHELL\", \"nginx -t\"]"),
+			expected: HealtcheckTest{"nginx", "-t"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, err := ReadStack(tt.manifest, true)
+			require.NoError(t, err)
+
+			for name, svc := range s.Services {
+				require.NotNil(t, svc.Healtcheck, name)
+				require.Equal(t, tt.expected, svc.Healtcheck.Test, name)
 			}
 		})
 	}
@@ -400,7 +454,7 @@ func Test_HealthcheckUnmarshalling(t *testing.T) {
 		{
 			name:          "healthcheck http through test with https",
 			manifest:      []byte("services:\n  app:\n    healthcheck:\n      interval: 10s\n      timeout: 10m\n      retries: 5\n      start_period: 30s\n      test: curl https://0.0.0.0:8080/readiness\n    image: okteto/vote:1"),
-			expected:      &HealthCheck{HTTP: &HTTPHealtcheck{Path: "/readiness", Port: 8080}, Interval: 10 * time.Second, Timeout: 10 * time.Minute, Retries: 5, StartPeriod: 30 * time.Second, Test: []string{}, Readiness: true},
+			expected:      &HealthCheck{Interval: 10 * time.Second, Timeout: 10 * time.Minute, Retries: 5, StartPeriod: 30 * time.Second, Test: []string{"curl", "https://0.0.0.0:8080/readiness"}, Readiness: true},
 			expectedError: false,
 		},
 		{
@@ -703,6 +757,24 @@ func Test_HealthcheckTestUnmarshalling(t *testing.T) {
 			name:            "CMDSHELL",
 			healthcheckTest: `["CMD-SHELL", "curl -f localhost:5000"]`,
 			expected:        []string{"curl", "-f", "localhost:5000"},
+			expectedError:   false,
+		},
+		{
+			name:            "CMDSHELL with shell syntax keeps its shell",
+			healthcheckTest: `["CMD-SHELL", "pg_isready -U postgres || exit 1"]`,
+			expected:        []string{"sh", "-c", "pg_isready -U postgres || exit 1"},
+			expectedError:   false,
+		},
+		{
+			name:            "CMDSHELL with a pipe keeps its shell",
+			healthcheckTest: `["CMD-SHELL", "redis-cli ping | grep PONG"]`,
+			expected:        []string{"sh", "-c", "redis-cli ping | grep PONG"},
+			expectedError:   false,
+		},
+		{
+			name:            "string form with shell syntax keeps its shell",
+			healthcheckTest: `pg_isready -U postgres || exit 1`,
+			expected:        []string{"sh", "-c", "pg_isready -U postgres || exit 1"},
 			expectedError:   false,
 		},
 		{
@@ -2048,10 +2120,21 @@ func Test_validateEnvFiles(t *testing.T) {
 
 func Test_Environment(t *testing.T) {
 	tests := []struct {
-		name        string
-		manifest    []byte
-		environment env.Environment
+		name          string
+		manifest      []byte
+		environment   env.Environment
+		expectedError bool
 	}{
+		{
+			name:          "invalid scalar environment",
+			manifest:      []byte("services:\n  app:\n    image: okteto/vote:1\n    environment: FOO=bar"),
+			expectedError: true,
+		},
+		{
+			name:        "duplicate list entry",
+			manifest:    []byte("services:\n  app:\n    image: okteto/vote:1\n    environment:\n      - A=1\n      - A=2"),
+			environment: env.Environment{env.Var{Name: "A", Value: "2"}},
+		},
 		{
 			name:        "envs",
 			manifest:    []byte("services:\n  app:\n    environment:\n        env: production\n    image: okteto/vote:1"),
@@ -2084,9 +2167,11 @@ func Test_Environment(t *testing.T) {
 			t.Setenv("OKTETO_ENVTEST", "myvalue")
 
 			s, err := ReadStack(tt.manifest, false)
-			if err != nil {
-				t.Fatal(err)
+			if tt.expectedError {
+				require.Error(t, err)
+				return
 			}
+			require.NoError(t, err)
 			assert.Equal(t, tt.environment, s.Services["app"].Environment)
 			if len(s.Services["app"].Environment) != len(tt.environment) {
 				t.Fatalf("Bad unmarshal of envs")
@@ -3453,4 +3538,51 @@ func Test_DependsOnUndefinedServiceFails(t *testing.T) {
 		require.NoError(t, err, required)
 		assert.ErrorIs(t, stack.Services.ValidateDependsOn(stack.Services.getNames()), errDependsOn, required)
 	}
+}
+
+func TestComposeEnvFileLongSyntax(t *testing.T) {
+	manifest := []byte(`services:
+  app:
+    image: nginx
+    env_file:
+      - .env.base
+      - path: .env.required
+      - path: .env.local
+        required: false
+`)
+	s, err := ReadStack(manifest, true)
+	require.NoError(t, err)
+
+	svc := s.Services["app"]
+	assert.Equal(t, env.Files{".env.base", ".env.required", ".env.local"}, svc.EnvFiles)
+	assert.Equal(t, map[string]bool{".env.local": true}, svc.optionalEnvFiles)
+}
+
+func TestComposeEnvFileLongSyntaxRequiresPath(t *testing.T) {
+	manifest := []byte(`services:
+  app:
+    image: nginx
+    env_file:
+      - required: false
+`)
+	_, err := ReadStack(manifest, true)
+	assert.ErrorContains(t, err, "env_file entry requires a path")
+}
+
+func TestLoadEnvFilesSkipsMissingOptionalFile(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "base.env")
+	require.NoError(t, os.WriteFile(base, []byte("A=1\n"), 0600))
+	missing := filepath.Join(dir, "missing.env")
+	svc := &Service{EnvFiles: env.Files{base, missing}, optionalEnvFiles: map[string]bool{missing: true}}
+
+	require.NoError(t, loadEnvFiles(svc, "app"))
+	assert.Equal(t, env.Environment{{Name: "A", Value: "1"}}, svc.Environment)
+}
+
+func TestLoadEnvFilesFailsOnMissingRequiredFile(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing.env")
+	svc := &Service{EnvFiles: env.Files{missing}}
+
+	assert.ErrorIs(t, loadEnvFiles(svc, "app"), os.ErrNotExist)
 }

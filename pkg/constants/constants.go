@@ -33,6 +33,15 @@ const (
 	// with the okteto credentials
 	OktetoSkipConfigCredentialsUpdate = "OKTETO_SKIP_CONFIG_CREDENTIALS_UPDATE"
 
+	// OktetoDisableGitCredentialHelperEnvVar turns off Okteto's Git credential helper for GitHub:
+	// remote runs don't install it, "okteto git-credential install" skips it and "get" gives nothing
+	OktetoDisableGitCredentialHelperEnvVar = "OKTETO_DISABLE_GIT_CREDENTIAL_HELPER"
+
+	// OktetoGitCredentialsEndpointEnvVar is the URL Okteto's Git credential helper gets the credentials from.
+	// The backend sets it on the installer job. Remote runs get it as a build argument, from there or, when they
+	// start from a laptop or CI, from the cluster metadata
+	OktetoGitCredentialsEndpointEnvVar = "OKTETO_GIT_CREDENTIALS_ENDPOINT"
+
 	// OktetoHomeEnvVar defines the path of okteto folder
 	OktetoHomeEnvVar = "OKTETO_HOME"
 
@@ -88,6 +97,10 @@ const (
 
 	// OktetoEnvFile defines the name for okteto env file
 	OktetoEnvFile = "OKTETO_ENV"
+
+	// OktetoProfilesEnvVar is a comma-separated list of the test container profiles to run with
+	// 'okteto test'. It overrides the values of the --profile flag
+	OktetoProfilesEnvVar = "OKTETO_PROFILES"
 
 	// NamespaceStatusLabel label added to namespaces to indicate its status
 	NamespaceStatusLabel = "space.okteto.com/status"
@@ -169,6 +182,10 @@ const (
 
 	// OktetoSshAgentSocketEnvVar Env variable defining the socket where the ssh-forwarder will listen
 	OktetoSshAgentSocketEnvVar = "OKTETO_SSH_AGENT_SOCKET"
+
+	// OktetoInternalAPIIPEnvVar Env variable defining the internal IP of the Okteto API that remote builds reach its
+	// internal routes through. It's empty when the installation doesn't publish a valid one
+	OktetoInternalAPIIPEnvVar = "OKTETO_INTERNAL_API_IP"
 
 	// OktetoSharedEnvironmentEnvVar Env variable containing the namespace of the shared environment in divert
 	OktetoSharedEnvironmentEnvVar = "OKTETO_SHARED_ENVIRONMENT"

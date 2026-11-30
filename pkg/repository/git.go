@@ -25,9 +25,9 @@ import (
 	"time"
 
 	giturls "github.com/chainguard-dev/git-urls"
-	"github.com/go-git/go-git/v6"
-	"github.com/go-git/go-git/v6/plumbing"
-	"github.com/go-git/go-git/v6/plumbing/object"
+	"github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/okteto/okteto/pkg/env"
 	"github.com/okteto/okteto/pkg/ignore"
 	oktetoLog "github.com/okteto/okteto/pkg/log"
@@ -139,6 +139,10 @@ func (r gitRepoController) getRepoURL() (string, error) {
 		return "", fmt.Errorf("git repo doesn't have any remote")
 	}
 
+	// go-git returns the remotes in no particular order: without "origin" it is always the first one by name
+	sort.Slice(remotes, func(i, j int) bool {
+		return remotes[i].Config().Name < remotes[j].Config().Name
+	})
 	return r.sanitiseURL(remotes[0].Config().URLs[0]), nil
 }
 
@@ -455,7 +459,7 @@ type oktetoGitWorktree struct {
 }
 
 func (ogr oktetoGitWorktree) GetRoot() string {
-	return ogr.worktree.Filesystem().Root()
+	return ogr.worktree.Filesystem.Root()
 }
 
 type oktetoGitStatus struct {
@@ -604,13 +608,18 @@ func FindTopLevelGitDir(workingDir string) (string, error) {
 		return "", fmt.Errorf("%w: failed to find top level git repo: %w", errFindingRepo, err)
 	}
 
-	return worktree.Filesystem().Root(), nil
+	return worktree.Filesystem.Root(), nil
 }
 
 // FindTopLevelGitRepoFromPath returns the git repository for the given absolute path taking into account parent folders
 func FindTopLevelGitRepoFromPath(path string) (*git.Repository, error) {
 	opts := &git.PlainOpenOptions{
 		DetectDotGit: true,
+		// Read the remotes and branches of a linked worktree ("git worktree add")
+		// from the main repository's .git, which its "commondir" file points to.
+		// go-git v5.16.5 never closes that file, so on Windows it stays open
+		// until okteto exits.
+		EnableDotGitCommonDir: true,
 	}
 	return git.PlainOpenWithOptions(path, opts)
 }

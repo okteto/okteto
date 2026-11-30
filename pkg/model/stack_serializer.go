@@ -20,6 +20,8 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -159,16 +161,45 @@ type ServiceRaw struct {
 	Volumes                  []build.VolumeMounts   `yaml:"volumes,omitempty"`
 	CapAddSneakCase          []apiv1.Capability     `yaml:"cap_add,omitempty"`
 	EnvFiles                 env.Files              `yaml:"envFile,omitempty"`
-	EnvFilesSneakCase        env.Files              `yaml:"env_file,omitempty"`
+	EnvFilesSneakCase        composeEnvFiles        `yaml:"env_file,omitempty"`
 	Args                     ArgsStack              `yaml:"args,omitempty"`
 	Entrypoint               CommandStack           `yaml:"entrypoint,omitempty"`
-	Environment              env.Environment        `yaml:"environment,omitempty"`
+	Environment              stackEnvironment       `yaml:"environment,omitempty"`
 	Expose                   []PortRaw              `yaml:"expose,omitempty"`
 	Ports                    []PortRaw              `yaml:"ports,omitempty"`
 	CapDrop                  []apiv1.Capability     `yaml:"capDrop,omitempty"`
 	CapDropSneakCase         []apiv1.Capability     `yaml:"cap_drop,omitempty"`
 	CapAdd                   []apiv1.Capability     `yaml:"capAdd,omitempty"`
 	Public                   bool                   `yaml:"public,omitempty"`
+}
+
+// stackEnvironment decodes values already expanded by ExpandStackEnvs.
+// The shared env.Environment decoder also expands values, which would consume
+// escaped dollars and interpolate variable contents a second time.
+type stackEnvironment []env.Var
+
+func (e *stackEnvironment) UnmarshalYAML(unmarshal func(interface{}) error) error {
+	values := make(map[string]string)
+	var list []string
+	if err := unmarshal(&list); err == nil {
+		for _, entry := range list {
+			parts := strings.SplitN(entry, "=", 2)
+			value := os.Getenv(parts[0])
+			if len(parts) == 2 {
+				value = parts[1]
+			}
+			values[parts[0]] = value
+		}
+	} else if err := unmarshal(&values); err != nil {
+		return err
+	}
+	result := make(stackEnvironment, 0, len(values))
+	for name, value := range values {
+		result = append(result, env.Var{Name: name, Value: value})
+	}
+	sort.SliceStable(result, func(i, j int) bool { return result[i].Name < result[j].Name })
+	*e = result
+	return nil
 }
 
 // serviceAccountExtension is the compose service extension that sets the pod ServiceAccount
@@ -512,8 +543,9 @@ func (serviceRaw *ServiceRaw) toService(svcName string, stack *Stack, topLevelSe
 	}
 
 	svc.EnvFiles = serviceRaw.EnvFiles
-	if len(serviceRaw.EnvFilesSneakCase) > 0 {
-		svc.EnvFiles = serviceRaw.EnvFilesSneakCase
+	if len(serviceRaw.EnvFilesSneakCase.files) > 0 {
+		svc.EnvFiles = serviceRaw.EnvFilesSneakCase.files
+		svc.optionalEnvFiles = serviceRaw.EnvFilesSneakCase.optional
 	}
 
 	svc.Environment = env.Environment{}
@@ -656,11 +688,20 @@ func validateHealthcheck(healthcheck *HealthCheck) error {
 	return nil
 }
 
+// withoutShellPrefix returns the command a shell healthcheck wraps, so the translation below
+// still recognises `curl … || exit 1` written for `sh -c`.
+func withoutShellPrefix(test HealtcheckTest) HealtcheckTest {
+	if len(test) == len(shellTestPrefix)+1 && slices.Equal(test[:len(shellTestPrefix)], shellTestPrefix) {
+		return test[len(shellTestPrefix):]
+	}
+	return test
+}
+
 func translateHealtcheckCurlToHTTP(healthcheck *HealthCheck) {
 	// Join and then split the strings by space to ensure that
 	// each element in the string slice is a contiguous string with
 	// no spaces.
-	s := strings.Join(healthcheck.Test, " ")
+	s := strings.Join(withoutShellPrefix(healthcheck.Test), " ")
 	testStrings := strings.Split(s, " ")
 
 	minTestStrings := 2
@@ -674,6 +715,7 @@ func translateHealtcheckCurlToHTTP(healthcheck *HealthCheck) {
 	}
 
 	var checkURL *url.URL
+	isHTTPS := false
 	for _, possibleURL := range testStrings[1:] {
 		if possibleURL == "-f" || possibleURL == "--fail" {
 			continue
@@ -688,12 +730,16 @@ func translateHealtcheckCurlToHTTP(healthcheck *HealthCheck) {
 				u = nil
 				continue
 			}
+		} else {
+			isHTTPS = strings.EqualFold(u.Scheme, "https")
 		}
 		checkURL = u
 		break
 	}
 
-	if checkURL == nil {
+	// The HTTP probe has no scheme, so it would send plain HTTP to an HTTPS
+	// endpoint. Keep the curl command instead.
+	if checkURL == nil || isHTTPS {
 		return
 	}
 
@@ -1340,7 +1386,7 @@ func (healthcheckTest *HealtcheckTest) UnmarshalYAML(unmarshal func(interface{})
 			if len(rawList) != healthCheckLength {
 				return fmt.Errorf("'CMD-SHELL' healthcheck.test must have exactly 2 elements")
 			}
-			*healthcheckTest, err = shellquote.Split(rawList[1])
+			*healthcheckTest, err = splitShellTest(rawList[1])
 			if err != nil {
 				return err
 			}
@@ -1355,11 +1401,31 @@ func (healthcheckTest *HealtcheckTest) UnmarshalYAML(unmarshal func(interface{})
 	if err != nil {
 		return err
 	}
-	*healthcheckTest, err = shellquote.Split(rawString)
+	*healthcheckTest, err = splitShellTest(rawString)
 	if err != nil {
 		return err
 	}
 	return nil
+}
+
+// shellMetacharacters mark a healthcheck command that only behaves as written when a shell
+// interprets it, like the `||` in `pg_isready -U postgres || exit 1`.
+const shellMetacharacters = "|&;<>$`"
+
+// shellTestPrefix runs a healthcheck command through the container shell, the way Compose
+// defines the CMD-SHELL form and the string form of `test`.
+var shellTestPrefix = []string{"sh", "-c"}
+
+// splitShellTest turns a shell healthcheck command into the command to run. Commands that use
+// shell syntax keep their shell, so the probe runs exactly what was written; commands without
+// it are split into an exec form, as before.
+func splitShellTest(command string) (HealtcheckTest, error) {
+	if strings.ContainsAny(command, shellMetacharacters) {
+		test := make(HealtcheckTest, 0, len(shellTestPrefix)+1)
+		test = append(test, shellTestPrefix...)
+		return append(test, command), nil
+	}
+	return shellquote.Split(command)
 }
 
 func getProtocol(protocolName string) (apiv1.Protocol, error) {
@@ -1816,6 +1882,57 @@ func validateExtensions(stack StackRaw) error {
 		return fmt.Errorf(`invalid compose manifest: The following fields are not supported.
     - %s
     More information is available here: https://okteto.com/docs/reference/docker-compose/`, strings.Join(nonValidFields, "\n    - "))
+	}
+	return nil
+}
+
+// composeEnvFile is an env_file entry: a path, or the long syntax with "required"
+type composeEnvFile struct {
+	Required *bool  `yaml:"required,omitempty"`
+	Path     string `yaml:"path"`
+}
+
+func (f *composeEnvFile) UnmarshalYAML(unmarshal func(interface{}) error) error {
+	var path string
+	if err := unmarshal(&path); err == nil {
+		f.Path = path
+		return nil
+	}
+	type composeEnvFileRaw composeEnvFile
+	var raw composeEnvFileRaw
+	if err := unmarshal(&raw); err != nil {
+		return err
+	}
+	if raw.Path == "" {
+		return fmt.Errorf("env_file entry requires a path")
+	}
+	*f = composeEnvFile(raw)
+	return nil
+}
+
+type composeEnvFiles struct {
+	optional map[string]bool
+	files    env.Files
+}
+
+func (c *composeEnvFiles) UnmarshalYAML(unmarshal func(interface{}) error) error {
+	var single string
+	if err := unmarshal(&single); err == nil {
+		c.files = env.Files{single}
+		return nil
+	}
+	var entries []composeEnvFile
+	if err := unmarshal(&entries); err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		c.files = append(c.files, entry.Path)
+		if entry.Required != nil && !*entry.Required {
+			if c.optional == nil {
+				c.optional = map[string]bool{}
+			}
+			c.optional[entry.Path] = true
+		}
 	}
 	return nil
 }

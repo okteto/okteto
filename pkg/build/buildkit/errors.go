@@ -49,6 +49,13 @@ func (e CommandErr) Error() string {
 	return fmt.Sprintf("error on stage %s: %s", e.Stage, e.Err.Error())
 }
 
+// Is reports a CommandErr as an oktetoErrors.ErrCommandFailed: a command of a
+// remote deploy, destroy or test container that failed. Packages that can't
+// import buildkit (e.g. analytics) can recognize it that way.
+func (CommandErr) Is(target error) bool {
+	return target == oktetoErrors.ErrCommandFailed
+}
+
 var (
 	oktetoRemoteCLIRepository      = "okteto/okteto"
 	oktetoPipelineRunnerRepository = "okteto/pipeline-runner"
@@ -64,12 +71,31 @@ func hasOktetoForkImage(err error) bool {
 	return strings.Contains(err.Error(), oktetoRemoteCLIRepository) || strings.Contains(err.Error(), oktetoPipelineRunnerRepository)
 }
 
+// Messages of BuildKit's errors for a failed Dockerfile step: a RUN that exits with an error and a
+// Dockerfile syntax error. A COPY or ADD of a missing file is matched by isFailedChecksum.
+const (
+	runStepFailedMsg   = "did not complete successfully"
+	dockerfileParseMsg = "dockerfile parse error"
+)
+
+// IsBuildStepFailure returns true when err is BuildKit's error for a failed Dockerfile step: a RUN that
+// exits with an error, a COPY or ADD of a missing file, or a Dockerfile syntax error. Their message holds
+// the user's command or Dockerfile line, so it must not be matched against registry or connection errors.
+func IsBuildStepFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, runStepFailedMsg) || isFailedChecksum(err) || strings.Contains(msg, dockerfileParseMsg)
+}
+
 func isImageIsNotAccessibleErr(err error) bool {
 	return isLoggedIntoRegistryButDontHavePermissions(err) ||
 		isNotLoggedIntoRegistry(err) ||
 		isPullAccessDenied(err) ||
 		isNotFound(err) ||
-		isHostNotFound(err)
+		isHostNotFound(err) ||
+		isRegistryAccessDenied(err)
 }
 
 // GetSolveErrorMessage returns the parsed error message
@@ -86,6 +112,11 @@ func GetSolveErrorMessage(err error) error {
 	registryImage, registryStatus, isRegistryServerErr := getRegistryServerError(err)
 
 	switch {
+	// A failed Dockerfile step is not rewritten: its message holds the user's command, which can contain
+	// any of the texts matched below
+	case IsBuildStepFailure(err):
+		return unrecognizedSolveError(err)
+
 	// A registry answering with a 5xx status during a pull or a push is a registry error, not a BuildKit one
 	case isRegistryServerErr:
 		err = oktetoErrors.UserError{
@@ -130,15 +161,20 @@ func GetSolveErrorMessage(err error) error {
 		}
 
 	default:
-		var cmdErr CommandErr
-		if errors.As(err, &cmdErr) {
-			return cmdErr
-		}
-		err = oktetoErrors.UserError{
-			E: err,
-		}
+		return unrecognizedSolveError(err)
 	}
 	return err
+}
+
+// unrecognizedSolveError returns a CommandErr as it is, and any other error as a UserError with its own message
+func unrecognizedSolveError(err error) error {
+	var cmdErr CommandErr
+	if errors.As(err, &cmdErr) {
+		return cmdErr
+	}
+	return oktetoErrors.UserError{
+		E: err,
+	}
 }
 
 var (
@@ -150,6 +186,10 @@ var (
 	// containerd registry client errors, e.g.
 	// "unexpected status from HEAD request to https://<registry>/v2/<name>/manifests/<tag>: 500 Internal Server Error"
 	regexForRegistryServerErr = regexp.MustCompile(`unexpected status from [A-Z]+ request to (\S+): (5\d\d[A-Za-z ]*)`)
+
+	// regexForRegistryAccessDeniedErr matches a registry 401 or 403 response in the containerd registry client errors,
+	// e.g. "unexpected status from HEAD request to https://<registry>/v2/<name>/manifests/<tag>: 403 Forbidden"
+	regexForRegistryAccessDeniedErr = regexp.MustCompile(`unexpected status from [A-Z]+ request to \S+: 40[13] `)
 )
 
 func extractImageFromError(err error) string {
@@ -262,6 +302,12 @@ func isNotFound(err error) bool {
 // isHostNotFound returns true when the error is because the host is not found
 func isHostNotFound(err error) bool {
 	return strings.Contains(err.Error(), "failed to do request") && strings.Contains(err.Error(), "no such host")
+}
+
+// isRegistryAccessDenied returns true when the registry answers 401 or 403, which is what basic-auth registries like
+// ECR return when the credentials are missing, invalid or expired
+func isRegistryAccessDenied(err error) bool {
+	return regexForRegistryAccessDeniedErr.MatchString(err.Error())
 }
 
 // isFailedChecksum returns true when the error is because the build process cannot calculate checksum of a layer.

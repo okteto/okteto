@@ -18,6 +18,7 @@ import (
 
 	oktetoErrors "github.com/okteto/okteto/pkg/errors"
 	"github.com/okteto/okteto/pkg/model"
+	"github.com/okteto/okteto/pkg/remote"
 	"github.com/stretchr/testify/require"
 )
 
@@ -25,15 +26,16 @@ var testSecretVariables = SecretVariables{
 	References: `[{"name":"API_TOKEN","secretKeyRef":{"name":"creds","key":"token"}}]`,
 	Action:     "action-name",
 	Endpoint:   "https://okteto.example/internal/catalog/secret-variables",
+	TokenFile:  "/run/secrets/catalog-secret-variables/token",
 }
 
-// remote reports whether runsInRemote was called, and returns inRemote
-type remote struct {
+// fakeRemote reports whether runsInRemote was called, and returns inRemote
+type fakeRemote struct {
 	inRemote bool
 	called   bool
 }
 
-func (r *remote) runsInRemote() bool {
+func (r *fakeRemote) runsInRemote() bool {
 	r.called = true
 	return r.inRemote
 }
@@ -42,6 +44,7 @@ func TestSecretVariablesFromEnv(t *testing.T) {
 	t.Setenv(SecretVariablesEnvVar, testSecretVariables.References)
 	t.Setenv(model.OktetoActionNameEnvVar, testSecretVariables.Action)
 	t.Setenv(SecretVariablesEndpointEnvVar, testSecretVariables.Endpoint)
+	t.Setenv(SecretVariablesTokenFileEnvVar, testSecretVariables.TokenFile)
 
 	require.Equal(t, testSecretVariables, SecretVariablesFromEnv())
 }
@@ -50,25 +53,71 @@ func TestSecretVariablesFromEnvWithoutVariables(t *testing.T) {
 	t.Setenv(SecretVariablesEnvVar, "")
 	t.Setenv(model.OktetoActionNameEnvVar, "")
 	t.Setenv(SecretVariablesEndpointEnvVar, "")
+	t.Setenv(SecretVariablesTokenFileEnvVar, "")
 
 	require.Equal(t, SecretVariables{}, SecretVariablesFromEnv())
 }
 
 func TestRemoteRunFlags(t *testing.T) {
 	expected := []string{
-		`--catalog-action "action-name"`,
-		`--catalog-secret-variables-endpoint "https://okteto.example/internal/catalog/secret-variables"`,
+		`--catalog-action action-name`,
+		`--catalog-secret-variables-endpoint https://okteto.example/internal/catalog/secret-variables`,
 	}
 
 	require.Equal(t, expected, testSecretVariables.RemoteRunFlags())
+}
+
+func TestRemoteRunFlagsQuotesTheValuesForTheShell(t *testing.T) {
+	s := SecretVariables{
+		Action:   "$(echo x)",
+		Endpoint: "https://okteto.example/$HOME",
+	}
+	expected := []string{
+		`--catalog-action '$(echo x)'`,
+		`--catalog-secret-variables-endpoint 'https://okteto.example/$HOME'`,
+	}
+
+	require.Equal(t, expected, s.RemoteRunFlags())
 }
 
 func TestRemoteRunFlagsWithoutAction(t *testing.T) {
 	require.Empty(t, SecretVariables{}.RemoteRunFlags())
 }
 
+func TestRemoteRunSecrets(t *testing.T) {
+	expected := []remote.FileSecret{
+		{ID: "catalog-secret-variables-token", Path: "/run/secrets/catalog-secret-variables/token"},
+	}
+
+	require.Equal(t, expected, testSecretVariables.RemoteRunSecrets())
+}
+
+func TestRemoteRunSecretsWithoutAction(t *testing.T) {
+	require.Empty(t, SecretVariables{TokenFile: "/run/secrets/catalog-secret-variables/token"}.RemoteRunSecrets())
+}
+
+// Older installations don't set the token file, and their endpoint takes the user's token
+func TestRemoteRunSecretsWithoutTokenFile(t *testing.T) {
+	s := testSecretVariables
+	s.TokenFile = ""
+
+	require.Empty(t, s.RemoteRunSecrets())
+}
+
+// Without references nothing is fetched, so the token file isn't forwarded even when it's set
+func TestCheckSecretVariablesWithoutReferencesForwardsNoToken(t *testing.T) {
+	s := testSecretVariables
+	s.References = ""
+
+	got, err := CheckSecretVariables(s, DeployPhase, (&fakeRemote{inRemote: true}).runsInRemote)
+
+	require.NoError(t, err)
+	require.Empty(t, got.RemoteRunSecrets())
+	require.Empty(t, got.RemoteRunFlags())
+}
+
 func TestCheckSecretVariablesWithoutReferences(t *testing.T) {
-	r := &remote{}
+	r := &fakeRemote{}
 
 	got, err := CheckSecretVariables(SecretVariables{Action: "action-name"}, DeployPhase, r.runsInRemote)
 
@@ -78,7 +127,7 @@ func TestCheckSecretVariablesWithoutReferences(t *testing.T) {
 }
 
 func TestCheckSecretVariablesWithAnEmptyList(t *testing.T) {
-	r := &remote{}
+	r := &fakeRemote{}
 	s := testSecretVariables
 	s.References = "[]"
 
@@ -93,7 +142,7 @@ func TestCheckSecretVariablesInRemote(t *testing.T) {
 	phases := []Phase{DeployPhase, DestroyPhase}
 	for _, phase := range phases {
 		t.Run(string(phase), func(t *testing.T) {
-			got, err := CheckSecretVariables(testSecretVariables, phase, (&remote{inRemote: true}).runsInRemote)
+			got, err := CheckSecretVariables(testSecretVariables, phase, (&fakeRemote{inRemote: true}).runsInRemote)
 
 			require.NoError(t, err)
 			require.Equal(t, testSecretVariables, got)
@@ -102,7 +151,7 @@ func TestCheckSecretVariablesInRemote(t *testing.T) {
 }
 
 func TestCheckSecretVariablesFailsOnLocalDeploy(t *testing.T) {
-	got, err := CheckSecretVariables(testSecretVariables, DeployPhase, (&remote{}).runsInRemote)
+	got, err := CheckSecretVariables(testSecretVariables, DeployPhase, (&fakeRemote{}).runsInRemote)
 
 	require.ErrorIs(t, err, ErrSecretVariablesNeedRemote)
 	require.EqualError(t, err, "catalog variables of type `secret` are only supported with deploy on remote. Enable remote execution and try again")
@@ -113,7 +162,7 @@ func TestCheckSecretVariablesFailsOnLocalDeploy(t *testing.T) {
 }
 
 func TestCheckSecretVariablesFailsOnLocalDestroyPointingToForceDestroy(t *testing.T) {
-	_, err := CheckSecretVariables(testSecretVariables, DestroyPhase, (&remote{}).runsInRemote)
+	_, err := CheckSecretVariables(testSecretVariables, DestroyPhase, (&fakeRemote{}).runsInRemote)
 
 	require.ErrorIs(t, err, ErrSecretVariablesNeedRemote)
 	var uErr oktetoErrors.UserError
@@ -125,17 +174,30 @@ func TestCheckSecretVariablesFailsWithoutEndpoint(t *testing.T) {
 	s := testSecretVariables
 	s.Endpoint = ""
 
-	got, err := CheckSecretVariables(s, DeployPhase, (&remote{inRemote: true}).runsInRemote)
+	got, err := CheckSecretVariables(s, DeployPhase, (&fakeRemote{inRemote: true}).runsInRemote)
 
 	require.ErrorIs(t, err, errSecretVariablesEndpointNotSet)
 	require.Equal(t, SecretVariables{}, got)
+}
+
+// Older installations don't set the token file: remote-run still gets the variables, with the user's token
+func TestCheckSecretVariablesWithoutTokenFileForwardsThemWithoutTheToken(t *testing.T) {
+	s := testSecretVariables
+	s.TokenFile = ""
+
+	got, err := CheckSecretVariables(s, DeployPhase, (&fakeRemote{inRemote: true}).runsInRemote)
+
+	require.NoError(t, err)
+	require.Equal(t, s, got)
+	require.NotEmpty(t, got.RemoteRunFlags())
+	require.Empty(t, got.RemoteRunSecrets())
 }
 
 func TestCheckSecretVariablesFailsWithoutAction(t *testing.T) {
 	s := testSecretVariables
 	s.Action = ""
 
-	got, err := CheckSecretVariables(s, DeployPhase, (&remote{inRemote: true}).runsInRemote)
+	got, err := CheckSecretVariables(s, DeployPhase, (&fakeRemote{inRemote: true}).runsInRemote)
 
 	require.ErrorIs(t, err, errActionNotSet)
 	require.EqualError(t, err, "the development environment has catalog secret variables, but OKTETO_ACTION_NAME is not set")
@@ -146,7 +208,7 @@ func TestCheckSecretVariablesFailsWithInvalidReferences(t *testing.T) {
 	phases := []Phase{DeployPhase, DestroyPhase}
 	for _, phase := range phases {
 		t.Run(string(phase), func(t *testing.T) {
-			r := &remote{inRemote: true}
+			r := &fakeRemote{inRemote: true}
 			s := testSecretVariables
 			s.References = `{"name":`
 

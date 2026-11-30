@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -65,11 +66,16 @@ const (
 	ReconnectingMessage = "Trying to reconnect to your cluster. File synchronization will automatically resume when the connection improves."
 
 	composeVolumesUrl = "https://www.okteto.com/docs/reference/docker-compose/#volumes-string-optional"
+
+	hybridModeDeprecatedWarning = "Hybrid mode is deprecated and will be removed in a future release.\n    Use sync mode instead: remove 'mode: hybrid' from your development container and define the folders to synchronize in 'sync'.\n    Learn more: https://www.okteto.com/docs/reference/okteto-manifest/#sync-string-required"
 )
 
 var (
 	errConfigNotConfigured     = fmt.Errorf("kubeconfig not found")
 	errAnotherUpCommandStarted = errors.New("development container has been deactivated by another 'okteto up' command")
+
+	// hybridModeDeprecationWarningOnce keeps the hybrid mode deprecation warning to one per command
+	hybridModeDeprecationWarningOnce sync.Once
 )
 
 // Options represents the options available on up command
@@ -298,6 +304,10 @@ okteto up api -- echo this is a test
 				return fmt.Errorf("error in 'dev' section of your manifest: %w", err)
 			}
 
+			if err := resolveAutocreateImage(oktetoManifest, argsparserResult.DevName); err != nil {
+				return err
+			}
+
 			up.Dev = dev
 
 			// only if the context is an okteto one, we should verify if the namespace has to be woken up
@@ -390,6 +400,22 @@ okteto up api -- echo this is a test
 	return cmd
 }
 
+// resolveAutocreateImage makes sure an 'autocreate' development container has an image.
+// If it doesn't define one, it uses the image of the 'build' entry with the same manifest key, which the upBuilder
+// resolves, and builds if needed, later on. Otherwise it returns an error:
+// Okteto never deploys a default image the user hasn't explicitly configured.
+func resolveAutocreateImage(manifest *model.Manifest, devName string) error {
+	manifest.InferAutocreateImageFromBuild(devName)
+	dev, ok := manifest.Dev[devName]
+	if !ok || !dev.Autocreate || dev.Image != "" {
+		return nil
+	}
+	return oktetoErrors.UserError{
+		E:    fmt.Errorf("'image' is required for development container '%s' when 'autocreate' is enabled", dev.Name),
+		Hint: "Set the 'image' field of your development container in your Okteto manifest, or define a 'build' entry with the same name as the development container.\n    More information is available here: https://www.okteto.com/docs/reference/okteto-manifest/#image-string-optional",
+	}
+}
+
 func loadManifestOverrides(dev *model.Dev, upOptions *Options) error {
 	if upOptions.Remote > 0 {
 		dev.RemotePort = upOptions.Remote
@@ -417,6 +443,19 @@ func loadManifestOverrides(dev *model.Dev, upOptions *Options) error {
 	}
 
 	return nil
+}
+
+// warnIfHybridMode warns that hybrid mode is deprecated when the development container runs in hybrid mode.
+// It is called once the manifest and the development container are loaded, right before the activation loop,
+// and the warning is logged once even though the development container can be activated several times
+// along the same command (retries and reconnections)
+func warnIfHybridMode(dev *model.Dev) {
+	if !dev.IsHybridModeEnabled() {
+		return
+	}
+	hybridModeDeprecationWarningOnce.Do(func() {
+		oktetoLog.Warning(hybridModeDeprecatedWarning)
+	})
 }
 
 func setSyncDefaultsByDevMode(dev *model.Dev, getSyncTempDir func() (string, error)) error {
@@ -500,6 +539,8 @@ func (up *upContext) start() error {
 	up.analyticsMeta.DevProps(up.Dev)
 	up.analyticsMeta.RepositoryProps(utils.IsOktetoRepo())
 	up.analyticsMeta.SetNamespace(up.Namespace)
+
+	warnIfHybridMode(up.Dev)
 
 	go up.activateLoop()
 
