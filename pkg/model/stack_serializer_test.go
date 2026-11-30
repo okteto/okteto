@@ -3422,15 +3422,7 @@ func Test_UnmarshalRestartOnFailureInvalidMaxRetries(t *testing.T) {
 }
 
 func Test_DependsOnRequiredAndRestart(t *testing.T) {
-	notRequired := false
-	tests := []struct {
-		name     string
-		manifest string
-		expected DependsOn
-	}{
-		{
-			name: "required false and restart true are accepted",
-			manifest: `services:
+	manifest := `services:
   app:
     image: nginx
     depends_on:
@@ -3442,42 +3434,23 @@ func Test_DependsOnRequiredAndRestart(t *testing.T) {
     image: postgres
     healthcheck:
       test: ["CMD", "pg_isready"]
-`,
-			expected: DependsOn{"db": {Condition: DependsOnServiceHealthy, Required: &notRequired, Restart: true}},
-		},
-		{
-			name: "an optional dependency on an undefined service is skipped",
-			manifest: `services:
-  app:
-    image: nginx
-    depends_on:
-      cache:
-        condition: service_started
-        required: false
-`,
-			expected: DependsOn{},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			stack, err := ReadStack([]byte(tt.manifest), true)
-			require.NoError(t, err)
-			require.NoError(t, stack.Services.ValidateDependsOn(stack.Services.getNames()))
-			assert.Equal(t, tt.expected, stack.Services["app"].DependsOn)
-		})
-	}
+`
+	notRequired := false
+
+	stack, err := ReadStack([]byte(manifest), true)
+
+	require.NoError(t, err)
+	require.NoError(t, stack.Services.ValidateDependsOn(stack.Services.getNames()))
+	assert.Equal(t, DependsOn{"db": {Condition: DependsOnServiceHealthy, Required: &notRequired, Restart: true}}, stack.Services["app"].DependsOn)
 }
 
-func Test_DependsOnRequiredUndefinedServiceFails(t *testing.T) {
-	manifest := `services:
-  app:
-    image: nginx
-    depends_on:
-      cache:
-        condition: service_started
-        required: true
-`
-	stack, err := ReadStack([]byte(manifest), true)
-	require.NoError(t, err)
-	assert.ErrorIs(t, stack.Services.ValidateDependsOn(stack.Services.getNames()), errDependsOn)
+func Test_DependsOnUndefinedServiceFails(t *testing.T) {
+	for _, required := range []string{"true", "false"} {
+		manifest := []byte("services:\n  app:\n    image: nginx\n    depends_on:\n      cache:\n        condition: service_started\n        required: " + required)
+
+		stack, err := ReadStack(manifest, true)
+
+		require.NoError(t, err, required)
+		assert.ErrorIs(t, stack.Services.ValidateDependsOn(stack.Services.getNames()), errDependsOn, required)
+	}
 }
