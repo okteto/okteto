@@ -259,7 +259,9 @@ type StackWarnings struct {
 type DependsOn map[string]DependsOnConditionSpec
 
 type DependsOnConditionSpec struct {
+	Required  *bool              `json:"required,omitempty" yaml:"required,omitempty"`
 	Condition DependsOnCondition `json:"condition,omitempty" yaml:"condition,omitempty"`
+	Restart   bool               `json:"restart,omitempty" yaml:"restart,omitempty"`
 }
 
 type DependsOnCondition string

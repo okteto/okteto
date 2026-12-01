@@ -3506,6 +3506,40 @@ func Test_UnmarshalRestartOnFailureInvalidMaxRetries(t *testing.T) {
 	}
 }
 
+func Test_DependsOnRequiredAndRestart(t *testing.T) {
+	manifest := `services:
+  app:
+    image: nginx
+    depends_on:
+      db:
+        condition: service_healthy
+        required: false
+        restart: true
+  db:
+    image: postgres
+    healthcheck:
+      test: ["CMD", "pg_isready"]
+`
+	notRequired := false
+
+	stack, err := ReadStack([]byte(manifest), true)
+
+	require.NoError(t, err)
+	require.NoError(t, stack.Services.ValidateDependsOn(stack.Services.getNames()))
+	assert.Equal(t, DependsOn{"db": {Condition: DependsOnServiceHealthy, Required: &notRequired, Restart: true}}, stack.Services["app"].DependsOn)
+}
+
+func Test_DependsOnUndefinedServiceFails(t *testing.T) {
+	for _, required := range []string{"true", "false"} {
+		manifest := []byte("services:\n  app:\n    image: nginx\n    depends_on:\n      cache:\n        condition: service_started\n        required: " + required)
+
+		stack, err := ReadStack(manifest, true)
+
+		require.NoError(t, err, required)
+		assert.ErrorIs(t, stack.Services.ValidateDependsOn(stack.Services.getNames()), errDependsOn, required)
+	}
+}
+
 func TestComposeEnvFileLongSyntax(t *testing.T) {
 	manifest := []byte(`services:
   app:
