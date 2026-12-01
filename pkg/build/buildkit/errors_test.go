@@ -168,7 +168,27 @@ func Test_GetSolveErrorMessage(t *testing.T) {
 			name: "registry access denied - push 403",
 			err:  errors.New("failed to solve: failed to push registry.example.com/ns/app:dev: unexpected status from PUT request to https://registry.example.com/v2/ns/app/manifests/dev: 403 Forbidden"),
 			expected: oktetoErrors.UserError{
-				E: fmt.Errorf("the image '' is not accessible or it does not exist"),
+				E: fmt.Errorf("the image 'registry.example.com/ns/app:dev' is not accessible or it does not exist"),
+				Hint: `Please verify the name of the image to make sure it exists.
+    When using private registries, make sure Okteto Registry Credentials are correctly configured.
+    See more at: https://www.okteto.com/docs/admin/registry-credentials/`,
+			},
+		},
+		{
+			name: "registry access denied - push HEAD 401 from ECR",
+			err:  errors.New("failed to solve: failed to push 123456789012.dkr.ecr.us-east-1.amazonaws.com/app:push: unexpected status from HEAD request to https://123456789012.dkr.ecr.us-east-1.amazonaws.com/v2/app/manifests/push: 401 Unauthorized"),
+			expected: oktetoErrors.UserError{
+				E: fmt.Errorf("the image '123456789012.dkr.ecr.us-east-1.amazonaws.com/app:push' is not accessible or it does not exist"),
+				Hint: `Please verify the name of the image to make sure it exists.
+    When using private registries, make sure Okteto Registry Credentials are correctly configured.
+    See more at: https://www.okteto.com/docs/admin/registry-credentials/`,
+			},
+		},
+		{
+			name: "push access denied - Docker Hub insufficient scope",
+			err:  errors.New("failed to solve: failed to push docker.io/myuser/app:dev: push access denied, repository does not exist or may require authorization: server message: insufficient_scope: authorization failed"),
+			expected: oktetoErrors.UserError{
+				E: fmt.Errorf("the image 'docker.io/myuser/app:dev' is not accessible or it does not exist"),
 				Hint: `Please verify the name of the image to make sure it exists.
     When using private registries, make sure Okteto Registry Credentials are correctly configured.
     See more at: https://www.okteto.com/docs/admin/registry-credentials/`,
@@ -575,6 +595,41 @@ func TestExtractImageTagFromFailedToAuthorize(t *testing.T) {
 		{
 			err:      errors.New("failed to solve: registry/my-namespace:my-tag: failed to authorize: failed to fetch anonymous token"),
 			expected: "registry/my-namespace:my-tag",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.err.Error(), func(t *testing.T) {
+			got := extractImageFromError(tt.err)
+			assert.Equal(t, tt.expected, got)
+		})
+	}
+}
+
+func TestExtractImageFromPushError(t *testing.T) {
+	tests := []struct {
+		err      error
+		expected string
+	}{
+		{
+			err:      errors.New("failed to solve: failed to push 123456789012.dkr.ecr.us-east-1.amazonaws.com/app:push: unexpected status from HEAD request to https://123456789012.dkr.ecr.us-east-1.amazonaws.com/v2/app/manifests/push: 401 Unauthorized"),
+			expected: "123456789012.dkr.ecr.us-east-1.amazonaws.com/app:push",
+		},
+		{
+			err:      errors.New("failed to solve: failed to push docker.io/myuser/app:dev: push access denied, repository does not exist or may require authorization: server message: insufficient_scope: authorization failed"),
+			expected: "docker.io/myuser/app:dev",
+		},
+		{
+			err:      errors.New("failed to solve: failed to push registry.example.com:5000/ns/app:1.0: unexpected status from PUT request to https://registry.example.com:5000/v2/ns/app/manifests/1.0: 403 Forbidden"),
+			expected: "registry.example.com:5000/ns/app:1.0",
+		},
+		{
+			err:      errors.New("failed to solve: failed to push registry.example.com/ns/app@sha256:abc: unexpected status from PUT request to https://registry.example.com/v2/ns/app/manifests/sha256:abc: 403 Forbidden"),
+			expected: "registry.example.com/ns/app@sha256:abc",
+		},
+		{
+			err:      errors.New("failed to solve: failed to push [fd00::10]:5000/ns/app:dev: unexpected status from PUT request to https://[fd00::10]:5000/v2/ns/app/manifests/dev: 403 Forbidden"),
+			expected: "[fd00::10]:5000/ns/app:dev",
 		},
 	}
 
