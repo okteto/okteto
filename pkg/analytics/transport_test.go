@@ -19,6 +19,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"syscall"
 	"testing"
@@ -88,6 +89,36 @@ func roundTrip(rt http.RoundTripper, req *http.Request) error {
 	return err
 }
 
+// send sends req through client and closes the response body, if any.
+func send(client *http.Client, req *http.Request) error {
+	resp, err := client.Do(req)
+	if resp != nil {
+		resp.Body.Close()
+	}
+	return err
+}
+
+// stalledProxy returns the URL of a proxy that accepts connections and never answers.
+func stalledProxy(t *testing.T) *url.URL {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { l.Close() })
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				_, _ = io.Copy(io.Discard, conn)
+			}()
+		}
+	}()
+	return &url.URL{Scheme: "http", Host: l.Addr().String()}
+}
+
 // countingDialer returns a dialer that counts its calls and fails with err.
 func countingDialer(calls *int, err error) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	return func(context.Context, string, string) (net.Conn, error) {
@@ -138,6 +169,27 @@ func TestAnalyticsTransport_SkipsRequestsAfterTheClientTimeout(t *testing.T) {
 	require.Equal(t, 1, next.calls)
 }
 
+// The http.Client timeout reaches a custom transport either as an expired context
+// or as a closed req.Cancel, whichever of its two timers fires first, so this goes
+// through the analytics client, with a shorter timeout, and a proxy that never
+// answers the CONNECT.
+func TestNewMixpanelHTTPClient_SkipsRequestsAfterAProxyThatDoesNotAnswer(t *testing.T) {
+	client := newMixpanelHTTPClient()
+	client.Timeout = 50 * time.Millisecond
+	tr, ok := client.Transport.(*analyticsTransport)
+	require.True(t, ok)
+	next, ok := tr.next.(*http.Transport)
+	require.True(t, ok)
+	next.Proxy = http.ProxyURL(stalledProxy(t))
+
+	err := send(client, newRequest(t, context.Background()))
+	require.Error(t, err)
+	require.NotErrorIs(t, err, errSkippedAfterTimeout)
+
+	err = send(client, newRequest(t, context.Background()))
+	require.ErrorIs(t, err, errSkippedAfterTimeout)
+}
+
 func TestAnalyticsTransport_SendsRequestsAgainAfterTheSkipWindow(t *testing.T) {
 	now := time.Now()
 	next := &fakeRoundTripper{err: proxyConnectTimeout()}
@@ -151,6 +203,22 @@ func TestAnalyticsTransport_SendsRequestsAgainAfterTheSkipWindow(t *testing.T) {
 	err = roundTrip(tr, newRequest(t, context.Background()))
 	require.NoError(t, err)
 	require.Equal(t, 2, next.calls)
+}
+
+func TestAnalyticsTransport_DoesNotExtendTheSkipWindowOnALaterTimeout(t *testing.T) {
+	now := time.Now()
+	next := &fakeRoundTripper{err: proxyConnectTimeout()}
+	tr := newTestTransport(next, &now)
+	err := roundTrip(tr, newRequest(t, context.Background()))
+	require.Error(t, err)
+
+	now = now.Add(30 * time.Second)
+	tr.skip() // a request that was already in flight times out
+	now = now.Add(31 * time.Second)
+	next.err = nil
+
+	err = roundTrip(tr, newRequest(t, context.Background()))
+	require.NoError(t, err)
 }
 
 func TestAnalyticsTransport_KeepsSendingAfterAnErrorThatIsNotATimeout(t *testing.T) {

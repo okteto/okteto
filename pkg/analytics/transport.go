@@ -116,12 +116,13 @@ func (t *analyticsTransport) skip() {
 }
 
 // timedOut reports whether a request failed on a timeout. A connect timeout is a
-// net.Error, but the http.Client timeout can reach a custom transport as a
-// cancellation, so the request's context deadline is checked too.
+// net.Error. The http.Client timeout can reach a custom transport as a cancellation
+// before the request's context reports its deadline, so the deadline itself is checked.
 func timedOut(req *http.Request, err error) bool {
 	var netErr net.Error
 	if errors.As(err, &netErr) && netErr.Timeout() {
 		return true
 	}
-	return errors.Is(req.Context().Err(), context.DeadlineExceeded)
+	deadline, ok := req.Context().Deadline()
+	return ok && !time.Now().Before(deadline)
 }
