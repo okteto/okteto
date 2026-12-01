@@ -182,6 +182,12 @@ var (
 	// buildkit solve errors provide the image name between :
 	regexForImageFromFailedToSolveErr = regexp.MustCompile(`: ([a-zA-Z0-9\.\/_-]+(:[a-zA-Z0-9.-]+)?):`)
 
+	// regexForImageFromPushErr is the regex to extract the image from a buildkit push error, which names it as
+	// "failed to push <image>: <cause>". The cause has no image between ':', so the regex above doesn't find it.
+	// BuildKit has already parsed the image as a reference, so it has no spaces, but it can have a port, a digest
+	// or an IPv6 host between brackets
+	regexForImageFromPushErr = regexp.MustCompile(`failed to push (\S+): `)
+
 	// regexForRegistryServerErr is the regex to extract the URL and the status of a registry 5xx response from the
 	// containerd registry client errors, e.g.
 	// "unexpected status from HEAD request to https://<registry>/v2/<name>/manifests/<tag>: 500 Internal Server Error"
@@ -193,8 +199,12 @@ var (
 )
 
 func extractImageFromError(err error) string {
-	if matches := regexForImageFromFailedToSolveErr.FindStringSubmatch(err.Error()); len(matches) > 1 {
-		return matches[1]
+	// The push regex goes first: in a push error, the generic regex matches a word of the cause instead
+	// of the image, like "insufficient_scope" in Docker Hub's push access denied error
+	for _, re := range []*regexp.Regexp{regexForImageFromPushErr, regexForImageFromFailedToSolveErr} {
+		if matches := re.FindStringSubmatch(err.Error()); len(matches) > 1 {
+			return matches[1]
+		}
 	}
 	return ""
 }
