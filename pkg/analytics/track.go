@@ -34,8 +34,9 @@ const (
 	mixpanelToken = "92fe782cdffa212d8f03861fbf1ea301"
 
 	// analyticsConnectTimeout bounds opening a connection to analytics.okteto.com,
-	// or to the HTTPS_PROXY in front of it, e.g. a proxy that drops packets.
-	analyticsConnectTimeout = time.Second
+	// or to the HTTPS_PROXY in front of it, e.g. a proxy that drops packets. It covers
+	// the DNS lookup too, and leaves room for one lost SYN, which TCP resends after 1s.
+	analyticsConnectTimeout = 2 * time.Second
 
 	// analyticsSkipWindow is how long analytics requests are skipped after one times out.
 	analyticsSkipWindow = time.Minute
