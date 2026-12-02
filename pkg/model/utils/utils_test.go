@@ -150,3 +150,21 @@ func TestGetDependentCyclicReturnsASelfReference(t *testing.T) {
 
 	assert.Equal(t, []string{"test2"}, GetDependentCyclic(g))
 }
+
+func TestWithoutUserInfo(t *testing.T) {
+	tests := []struct {
+		name     string
+		repoURL  string
+		expected string
+	}{
+		{name: "https with user info", repoURL: "https://user:abc123@gitlab.example.com/group/repo.git", expected: "https://gitlab.example.com/group/repo.git"},
+		{name: "https without user info", repoURL: "https://github.com/okteto/okteto.git", expected: "https://github.com/okteto/okteto.git"},
+		{name: "scp-like ssh", repoURL: "git@github.com:okteto/okteto.git", expected: "git@github.com:okteto/okteto.git"},
+		{name: "ssh", repoURL: "ssh://git@github.com/okteto/okteto.git", expected: "ssh://git@github.com/okteto/okteto.git"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, withoutUserInfo(tt.repoURL))
+		})
+	}
+}

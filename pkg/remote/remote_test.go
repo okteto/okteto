@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -360,6 +361,47 @@ func TestRunPassesTheSecretsToBuildKitAsTheyAre(t *testing.T) {
 	require.NotContains(t, strings.Join(opts.Secrets, " "), testFileSecret.ID)
 }
 
+func TestRunPassesTheContextValuesAsBuildSecrets(t *testing.T) {
+	originalStore := okteto.CurrentStore
+	t.Cleanup(func() { okteto.CurrentStore = originalStore })
+	okteto.CurrentStore = &okteto.ContextStore{
+		CurrentContext: "test",
+		Contexts:       map[string]*okteto.Context{"test": {Namespace: "namespace", Token: "context-value-0123"}},
+	}
+	fs := afero.NewMemMapFs()
+	var opts *types.BuildOptions
+	var flags string
+	rdc := Runner{
+		builder: fakeBuilder{assertOptions: func(o *types.BuildOptions) {
+			opts = o
+			flags = os.Getenv(commandFlagsSecretID)
+		}},
+		fs:                   fs,
+		workingDirectoryCtrl: filesystem.NewFakeWorkingDirectoryCtrl(filepath.Clean("/")),
+		temporalCtrl:         filesystem.NewTemporalDirectoryCtrl(fs),
+		oktetoClientProvider: client.NewFakeOktetoClientProvider(&client.FakeOktetoClient{Users: client.NewFakeUsersClient(&types.User{})}),
+		ioCtrl:               io.NewIOController(),
+		getEnviron:           func() []string { return []string{} },
+		generateSocketName:   fakeNameGenerator{name: "test"}.GenerateName,
+	}
+
+	err := rdc.Run(context.Background(), &Params{
+		Manifest:     &model.Manifest{Deploy: &model.DeployInfo{}},
+		CommandFlags: []string{"--name 'test'", "--var 'A=value-4567'"},
+	})
+
+	require.NoError(t, err)
+	require.NotContains(t, strings.Join(opts.BuildArgs, " "), "context-value-0123")
+	require.Contains(t, opts.Secrets, "id=OKTETO_REMOTE_RUN_TOKEN,env=OKTETO_REMOTE_RUN_TOKEN")
+	require.Contains(t, opts.Secrets, "id=OKTETO_REMOTE_RUN_FLAGS,env=OKTETO_REMOTE_RUN_FLAGS")
+	require.Equal(t, "--name 'test' --var 'A=value-4567'", flags)
+}
+
+func TestCacheInvalidationKeyChangesWithTheValues(t *testing.T) {
+	require.Equal(t, cacheInvalidationKey("const", "a", "--var 'A=1'"), cacheInvalidationKey("const", "a", "--var 'A=1'"))
+	require.NotEqual(t, cacheInvalidationKey("const", "a", "--var 'A=1'"), cacheInvalidationKey("const", "a", "--var 'A=2'"))
+}
+
 // remoteRunSecretMounts returns the ids and targets of the secrets the RUN that runs remote-run mounts
 func remoteRunSecretMounts(t *testing.T, dockerfile []byte) map[string]string {
 	t.Helper()
@@ -419,6 +461,8 @@ func TestCreateDockerfileMountsTheSecretsOnTheRemoteRunRun(t *testing.T) {
 	expected := map[string]string{
 		"known_hosts":                        "",
 		constants.OktetoSshAgentSocketEnvVar: "",
+		tokenSecretID:                        "",
+		commandFlagsSecretID:                 "",
 		"catalog-secret-variables-token":     "",
 	}
 	require.Equal(t, expected, remoteRunSecretMounts(t, dockerfile))
@@ -431,6 +475,8 @@ func TestCreateDockerfileWithoutSecretsMountsOnlyTheSSHOnes(t *testing.T) {
 	expected := map[string]string{
 		"known_hosts":                        "",
 		constants.OktetoSshAgentSocketEnvVar: "",
+		tokenSecretID:                        "",
+		commandFlagsSecretID:                 "",
 	}
 	require.Equal(t, expected, remoteRunSecretMounts(t, dockerfile))
 }
@@ -519,7 +565,6 @@ COPY --from=okteto-cli /usr/local/bin/* /okteto/bin/
 ENV OKTETO_DEPLOY_REMOTE true
 ARG OKTETO_NAMESPACE
 ARG OKTETO_CONTEXT
-ARG OKTETO_TOKEN
 ARG OKTETO_ACTION_NAME
 ARG OKTETO_TLS_CERT_BASE64
 ARG INTERNAL_SERVER_NAME
@@ -564,8 +609,11 @@ RUN \
   \
   --mount=type=secret,id=known_hosts \
   --mount=type=secret,id=OKTETO_SSH_AGENT_SOCKET,env=SSH_AUTH_SOCK \
+  --mount=type=secret,id=OKTETO_REMOTE_RUN_TOKEN,env=OKTETO_TOKEN \
+  --mount=type=secret,id=OKTETO_REMOTE_RUN_FLAGS,env=OKTETO_REMOTE_RUN_FLAGS \
   mkdir -p $HOME/.ssh && echo "UserKnownHostsFile=/run/secrets/known_hosts $HOME/.ssh/known_hosts" >> $HOME/.ssh/config && \
-  /okteto/bin/okteto remote-run deploy --log-output=json --server-name="$INTERNAL_SERVER_NAME" --name "test"
+  eval "set -- $OKTETO_REMOTE_RUN_FLAGS" && unset OKTETO_REMOTE_RUN_FLAGS && \
+  /okteto/bin/okteto remote-run deploy --log-output=json --server-name="$INTERNAL_SERVER_NAME" "$@"
 
 
 
@@ -624,7 +672,6 @@ COPY --from=okteto-cli /usr/local/bin/* /okteto/bin/
 ENV OKTETO_DEPLOY_REMOTE true
 ARG OKTETO_NAMESPACE
 ARG OKTETO_CONTEXT
-ARG OKTETO_TOKEN
 ARG OKTETO_ACTION_NAME
 ARG OKTETO_TLS_CERT_BASE64
 ARG INTERNAL_SERVER_NAME
@@ -673,8 +720,11 @@ RUN \
   \
   --mount=type=secret,id=known_hosts \
   --mount=type=secret,id=OKTETO_SSH_AGENT_SOCKET,env=SSH_AUTH_SOCK \
+  --mount=type=secret,id=OKTETO_REMOTE_RUN_TOKEN,env=OKTETO_TOKEN \
+  --mount=type=secret,id=OKTETO_REMOTE_RUN_FLAGS,env=OKTETO_REMOTE_RUN_FLAGS \
   mkdir -p $HOME/.ssh && echo "UserKnownHostsFile=/run/secrets/known_hosts $HOME/.ssh/known_hosts" >> $HOME/.ssh/config && \
-  /okteto/bin/okteto remote-run test --log-output=json --server-name="$INTERNAL_SERVER_NAME" --name "test" || true
+  eval "set -- $OKTETO_REMOTE_RUN_FLAGS" && unset OKTETO_REMOTE_RUN_FLAGS && \
+  /okteto/bin/okteto remote-run test --log-output=json --server-name="$INTERNAL_SERVER_NAME" "$@" || true
 
 RUN mkdir -p /okteto/artifacts
 
@@ -728,7 +778,6 @@ COPY --from=okteto-cli /usr/local/bin/* /okteto/bin/
 ENV OKTETO_DEPLOY_REMOTE true
 ARG OKTETO_NAMESPACE
 ARG OKTETO_CONTEXT
-ARG OKTETO_TOKEN
 ARG OKTETO_ACTION_NAME
 ARG OKTETO_TLS_CERT_BASE64
 ARG INTERNAL_SERVER_NAME
@@ -763,8 +812,11 @@ RUN \
   \
   --mount=type=secret,id=known_hosts \
   --mount=type=secret,id=OKTETO_SSH_AGENT_SOCKET,env=SSH_AUTH_SOCK \
+  --mount=type=secret,id=OKTETO_REMOTE_RUN_TOKEN,env=OKTETO_TOKEN \
+  --mount=type=secret,id=OKTETO_REMOTE_RUN_FLAGS,env=OKTETO_REMOTE_RUN_FLAGS \
   mkdir -p $HOME/.ssh && echo "UserKnownHostsFile=/run/secrets/known_hosts $HOME/.ssh/known_hosts" >> $HOME/.ssh/config && \
-  /okteto/bin/okteto remote-run deploy --log-output=json --server-name="$INTERNAL_SERVER_NAME" --name "test"
+  eval "set -- $OKTETO_REMOTE_RUN_FLAGS" && unset OKTETO_REMOTE_RUN_FLAGS && \
+  /okteto/bin/okteto remote-run deploy --log-output=json --server-name="$INTERNAL_SERVER_NAME" "$@"
 
 
 
@@ -847,6 +899,28 @@ func TestDockerfileWithCache(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, ok, "Expected cache mount pattern not found: %s", pattern)
 	}
+}
+
+func TestDockerfileKeepsTheTestNameInTheRemoteRunCommand(t *testing.T) {
+	fs := afero.NewMemMapFs()
+	rdc := Runner{
+		fs:                   fs,
+		workingDirectoryCtrl: filesystem.NewFakeWorkingDirectoryCtrl(filepath.Clean("/")),
+		getEnviron:           func() []string { return []string{} },
+		ioCtrl:               io.NewIOController(),
+		generateSocketName:   fakeNameGenerator{name: "okteto-socket.sock"}.GenerateName,
+	}
+	dockerfileName, err := rdc.createDockerfile("/test", &Params{
+		DockerfileName: "Dockerfile",
+		Command:        TestCommand,
+		TestName:       "my test",
+		Manifest:       &model.Manifest{Name: "test"},
+	})
+	require.NoError(t, err)
+	dockerfile, err := afero.ReadFile(fs, dockerfileName)
+	require.NoError(t, err)
+
+	require.Contains(t, string(dockerfile), `remote-run test --log-output=json --server-name="$INTERNAL_SERVER_NAME" --name 'my test' "$@" || true`)
 }
 
 // testGitCredentialsEndpoint is the URL Okteto gives the Git credential helper in these tests
