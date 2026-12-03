@@ -19,7 +19,6 @@ import (
 
 	"github.com/okteto/okteto/cmd/utils/executor"
 	oktetoLog "github.com/okteto/okteto/pkg/log"
-	"github.com/okteto/okteto/pkg/okteto"
 )
 
 // DestroyRunner is responsible for running the commands defined in a manifest when destroying
@@ -60,14 +59,7 @@ func (dr *DestroyRunner) RunDestroy(ctx context.Context, params DestroyParameter
 		return err
 	}
 
-	oktetoLog.AddMaskedWord(okteto.GetContext().Token)
-	if cfg := okteto.GetContext().Cfg; cfg != nil {
-		for _, authInfo := range cfg.AuthInfos {
-			if authInfo != nil {
-				oktetoLog.AddMaskedWord(authInfo.Token)
-			}
-		}
-	}
+	maskContextTokens()
 
 	// Masking has to be enabled after the platform and catalog values are
 	// added to be applied to them
