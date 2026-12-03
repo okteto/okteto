@@ -148,8 +148,8 @@ type Builder interface {
 
 type socketNameGenerator func() string
 
-// tokenSecretID and commandFlagsSecretID are the build secrets the remote-run RUN gets as env vars. BuildKit reads
-// their values from the env vars of this process with the same name
+// tokenSecretID and commandFlagsSecretID are the build secrets the remote-run RUN gets as env vars. BuildKit gets
+// their values from memory, through the build options
 const (
 	tokenSecretID        = "OKTETO_REMOTE_RUN_TOKEN"
 	commandFlagsSecretID = "OKTETO_REMOTE_RUN_FLAGS"
@@ -436,14 +436,10 @@ func (r *Runner) Run(ctx context.Context, params *Params) error {
 
 	buildOptions.ExtraHosts = addDefinedHosts(buildOptions.ExtraHosts, params.Hosts)
 
-	os.Setenv(tokenSecretID, okteto.GetContext().Token)
-	os.Setenv(commandFlagsSecretID, strings.Join(params.CommandFlags, " "))
-	defer os.Unsetenv(tokenSecretID)
-	defer os.Unsetenv(commandFlagsSecretID)
-	buildOptions.Secrets = append(buildOptions.Secrets,
-		fmt.Sprintf("id=%s,env=%s", tokenSecretID, tokenSecretID),
-		fmt.Sprintf("id=%s,env=%s", commandFlagsSecretID, commandFlagsSecretID),
-	)
+	buildOptions.InMemorySecrets = map[string][]byte{
+		tokenSecretID:        []byte(okteto.GetContext().Token),
+		commandFlagsSecretID: []byte(strings.Join(params.CommandFlags, " ")),
+	}
 
 	for _, s := range params.Secrets {
 		buildOptions.RawSecrets = append(buildOptions.RawSecrets, fmt.Sprintf("id=%s,src=%s", s.ID, s.Path))

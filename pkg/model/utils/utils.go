@@ -15,7 +15,6 @@ package utils
 
 import (
 	"fmt"
-	"net/url"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -81,7 +80,7 @@ func GetRepositoryURL(path string) (string, error) {
 	}
 
 	if origin != nil {
-		return withoutUserInfo(origin.Config().URLs[0]), nil
+		return origin.Config().URLs[0], nil
 	}
 
 	remotes, err := repo.Remotes()
@@ -93,17 +92,7 @@ func GetRepositoryURL(path string) (string, error) {
 		return "", fmt.Errorf("git repo doesn't have any remote")
 	}
 
-	return withoutUserInfo(remotes[0].Config().URLs[0]), nil
-}
-
-// withoutUserInfo removes the user info of an http or https URL. Other URLs are returned as they are
-func withoutUserInfo(repoURL string) string {
-	u, err := url.Parse(repoURL)
-	if err != nil || u.User == nil || (u.Scheme != "http" && u.Scheme != "https") {
-		return repoURL
-	}
-	u.User = nil
-	return u.String()
+	return remotes[0].Config().URLs[0], nil
 }
 
 type Graph map[string][]string

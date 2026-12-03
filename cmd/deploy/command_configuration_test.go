@@ -121,6 +121,14 @@ func Test_switchSSHRepoToHTTPS(t *testing.T) {
 				Path:   "/okteto/go-getting-started.git",
 			}},
 		{
+			name: "input-https-with-user-info",
+			repo: "https://user:abc123@gitlab.example.com/group/repo.git",
+			expected: &url.URL{
+				Scheme: "https",
+				Host:   "gitlab.example.com",
+				Path:   "/group/repo.git",
+			}},
+		{
 			name: "input-http",
 			repo: "http://github.com/okteto/go-getting-started.git",
 			expected: &url.URL{

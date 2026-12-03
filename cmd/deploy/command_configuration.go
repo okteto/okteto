@@ -180,11 +180,9 @@ func switchRepoSchemaToHTTPS(repo string) *url.URL {
 		return nil
 	}
 	switch repoURL.Scheme {
-	case sshScheme, httpScheme:
+	case sshScheme, httpScheme, httpsScheme:
 		repoURL.Scheme = httpsScheme
 		repoURL.User = nil
-		return repoURL
-	case httpsScheme:
 		return repoURL
 	default:
 		// if repo was parsed but has not a valid scheme
