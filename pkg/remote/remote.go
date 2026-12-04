@@ -68,7 +68,6 @@ COPY --from=okteto-cli /usr/local/bin/* /okteto/bin/
 ENV {{ .RemoteDeployEnvVar }} true
 ARG {{ .NamespaceArgName }}
 ARG {{ .ContextArgName }}
-ARG {{ .TokenArgName }}
 ARG {{ .ActionNameArgName }}
 ARG {{ .TlsCertBase64ArgName }}
 ARG {{ .InternalServerName }}
@@ -109,11 +108,14 @@ RUN \
   {{range $key, $path := .Caches }}--mount=type=cache,id={{cacheID $.RepositoryURL $.ManifestName $.TestName $path}},target={{$path}},sharing=private {{end}}\
   --mount=type=secret,id=known_hosts \
   --mount=type=secret,id={{ .SSHAgentSocketArgName }},env=SSH_AUTH_SOCK \
+  --mount=type=secret,id={{ .TokenSecretID }},env={{ .TokenArgName }} \
+  --mount=type=secret,id={{ .CommandFlagsSecretID }},env={{ .CommandFlagsSecretID }} \
 {{- range .Secrets }}
   --mount=type=secret,id={{ .ID }} \
 {{- end }}
   mkdir -p $HOME/.ssh && echo "UserKnownHostsFile=/run/secrets/known_hosts $HOME/.ssh/known_hosts" >> $HOME/.ssh/config && \
-  /okteto/bin/okteto remote-run {{ .Command }} --log-output=json --server-name="${{ .InternalServerName }}" {{ .CommandFlags }}{{ if eq .Command "test" }} || true{{ end }}
+  eval "set -- ${{ .CommandFlagsSecretID }}" && unset {{ .CommandFlagsSecretID }} && \
+  /okteto/bin/okteto remote-run {{ .Command }} --log-output=json --server-name="${{ .InternalServerName }}"{{ if .TestName }} {{ commandFlag "name" .TestName }}{{ end }} "$@"{{ if eq .Command "test" }} || true{{ end }}
 
 {{ if gt (len .Artifacts) 0 -}}
 RUN mkdir -p /okteto/artifacts
@@ -145,6 +147,25 @@ type Builder interface {
 }
 
 type socketNameGenerator func() string
+
+// tokenSecretID and commandFlagsSecretID are the build secrets the remote-run RUN gets as env vars. BuildKit gets
+// their values from memory, through the build options
+const (
+	tokenSecretID        = "OKTETO_REMOTE_RUN_TOKEN"
+	commandFlagsSecretID = "OKTETO_REMOTE_RUN_FLAGS"
+)
+
+// cacheInvalidationKey returns the key that invalidates the cache of the remote-run RUN. The values the RUN gets as
+// build secrets are part of it, so a run with other values doesn't reuse a cached one
+func cacheInvalidationKey(key string, values ...string) string {
+	h := sha256.New()
+	h.Write([]byte(key))
+	for _, v := range values {
+		h.Write([]byte{0})
+		h.Write([]byte(v))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
 
 // FileSecret is a file the remote-run RUN mounts as a build secret, at /run/secrets/<ID>. Only its ID reaches the
 // Dockerfile. BuildKit reads the file when the RUN mounts it, so a file that changes during the build is read fresh
@@ -238,7 +259,8 @@ type dockerfileTemplateProperties struct {
 	GitCommitArgName             string
 	GitBranchArgName             string
 	InvalidateCacheArgName       string
-	CommandFlags                 string
+	TokenSecretID                string
+	CommandFlagsSecretID         string
 	OktetoDeployable             string
 	GitHubRepositoryArgName      string
 	BuildKitHostArgName          string
@@ -351,6 +373,8 @@ func (r *Runner) Run(ctx context.Context, params *Params) error {
 			return err
 		}
 		cacheKey = strconv.Itoa(int(randomNumber.Int64()))
+	} else {
+		cacheKey = cacheInvalidationKey(cacheKey, okteto.GetContext().Token, strings.Join(params.CommandFlags, " "))
 	}
 
 	b, err := yaml.Marshal(params.Deployable)
@@ -376,7 +400,6 @@ func (r *Runner) Run(ctx context.Context, params *Params) error {
 		buildOptions.BuildArgs,
 		fmt.Sprintf("%s=%s", model.OktetoContextEnvVar, okteto.GetContext().Name),
 		fmt.Sprintf("%s=%s", model.OktetoNamespaceEnvVar, okteto.GetContext().Namespace),
-		fmt.Sprintf("%s=%s", model.OktetoTokenEnvVar, okteto.GetContext().Token),
 		fmt.Sprintf("%s=%s", model.OktetoActionNameEnvVar, os.Getenv(model.OktetoActionNameEnvVar)),
 		fmt.Sprintf("%s=%s", constants.OktetoGitCommitEnvVar, os.Getenv(constants.OktetoGitCommitEnvVar)),
 		fmt.Sprintf("%s=%s", constants.OktetoGitBranchEnvVar, os.Getenv(constants.OktetoGitBranchEnvVar)),
@@ -412,6 +435,11 @@ func (r *Runner) Run(ctx context.Context, params *Params) error {
 	}
 
 	buildOptions.ExtraHosts = addDefinedHosts(buildOptions.ExtraHosts, params.Hosts)
+
+	buildOptions.InMemorySecrets = map[string][]byte{
+		tokenSecretID:        []byte(okteto.GetContext().Token),
+		commandFlagsSecretID: []byte(strings.Join(params.CommandFlags, " ")),
+	}
 
 	for _, s := range params.Secrets {
 		buildOptions.RawSecrets = append(buildOptions.RawSecrets, fmt.Sprintf("id=%s,src=%s", s.ID, s.Path))
@@ -526,7 +554,8 @@ func (r *Runner) createDockerfile(tmpDir string, params *Params) (string, error)
 	tmpl := template.
 		Must(template.New(params.TemplateName).
 			Funcs(template.FuncMap{
-				"join": strings.Join,
+				"join":        strings.Join,
+				"commandFlag": CommandFlag,
 				"cacheID": func(repoURL, manifestName, testName, path string) string {
 					return generateCacheID(repoURL, manifestName, testName, path)
 				},
@@ -547,7 +576,8 @@ func (r *Runner) createDockerfile(tmpDir string, params *Params) (string, error)
 		GitCommitArgName:              constants.OktetoGitCommitEnvVar,
 		GitBranchArgName:              constants.OktetoGitBranchEnvVar,
 		InvalidateCacheArgName:        constants.OktetoInvalidateCacheEnvVar,
-		CommandFlags:                  strings.Join(params.CommandFlags, " "),
+		TokenSecretID:                 tokenSecretID,
+		CommandFlagsSecretID:          commandFlagsSecretID,
 		OktetoDeployable:              constants.OktetoDeployableEnvVar,
 		GitHubRepositoryArgName:       model.GithubRepositoryEnvVar,
 		BuildKitHostArgName:           model.OktetoBuildkitHostURLEnvVar,

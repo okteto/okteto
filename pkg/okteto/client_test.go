@@ -263,3 +263,26 @@ func TestWithoutProxy(t *testing.T) {
 
 	require.True(t, cfg.NoProxy)
 }
+
+func TestSameHostRedirect(t *testing.T) {
+	tests := []struct {
+		expected error
+		name     string
+		next     string
+	}{
+		{name: "same host", next: "https://okteto.example.com/graphql", expected: nil},
+		{name: "same host in other case", next: "https://Okteto.Example.com/graphql", expected: nil},
+		{name: "another host", next: "https://login.example.org/", expected: http.ErrUseLastResponse},
+		{name: "from https to http", next: "http://okteto.example.com/graphql", expected: http.ErrUseLastResponse},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			first, err := http.NewRequest(http.MethodPost, "https://okteto.example.com/graphql", nil)
+			require.NoError(t, err)
+			next, err := http.NewRequest(http.MethodPost, tt.next, nil)
+			require.NoError(t, err)
+
+			require.Equal(t, tt.expected, sameHostRedirect(next, []*http.Request{first}))
+		})
+	}
+}
