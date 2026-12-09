@@ -174,7 +174,7 @@ func (sh *serviceHasher) hash(buildInfo *build.Info, commitHash string, diff str
 	fmt.Fprintf(&b, "image:%s;", buildInfo.Image)
 
 	hashFrom := b.String()
-	sh.ioCtrl.Logger().Infof("hashing build info: %s", hashFrom)
+	sh.ioCtrl.Logger().Infof("hashing build info: commit %s, target %s, image %s", commitHash, buildInfo.Target, buildInfo.Image)
 	oktetoBuildHash := sha256.Sum256([]byte(hashFrom))
 	return hex.EncodeToString(oktetoBuildHash[:])
 }

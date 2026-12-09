@@ -61,6 +61,7 @@ func (dr *TestRunner) RunTest(ctx context.Context, params TestParameters) error 
 
 	defer unlinkEnv()
 
+	maskContextTokens()
 	// Masking has to be enabled after the platform values are added to be
 	// applied to them
 	oktetoLog.EnableMasking()
