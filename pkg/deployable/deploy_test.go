@@ -734,7 +734,10 @@ func TestRunDeployMasksContextValues(t *testing.T) {
 	out := captureLogOutput(t)
 	r := newCatalogTestDeployRunner(printingExecutor{output: "values: context-value-0123 cluster-value-4567"}, &fakeCmapHandler{})
 
-	err := r.RunDeploy(context.Background(), DeployParameters{
+	// a canceled context keeps the platform environment request off the network
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := r.RunDeploy(ctx, DeployParameters{
 		Name:      "test",
 		Namespace: "test",
 		Deployable: Entity{

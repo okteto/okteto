@@ -272,6 +272,7 @@ func TestSameHostRedirect(t *testing.T) {
 	}{
 		{name: "same host", next: "https://okteto.example.com/graphql", expected: nil},
 		{name: "same host in other case", next: "https://Okteto.Example.com/graphql", expected: nil},
+		{name: "same host with the default port", next: "https://okteto.example.com:443/graphql", expected: nil},
 		{name: "another host", next: "https://login.example.org/", expected: http.ErrUseLastResponse},
 		{name: "from https to http", next: "http://okteto.example.com/graphql", expected: http.ErrUseLastResponse},
 	}

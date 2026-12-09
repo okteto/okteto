@@ -104,7 +104,10 @@ func TestRunDestroyMasksContextValues(t *testing.T) {
 	runner := &DestroyRunner{
 		Executor: printingExecutor{output: "values: context-value-0123 cluster-value-4567"},
 	}
-	err := runner.RunDestroy(context.Background(), DestroyParameters{
+	// a canceled context keeps the platform environment request off the network
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := runner.RunDestroy(ctx, DestroyParameters{
 		Deployable: Entity{
 			Commands: []model.DeployCommand{{Name: "print", Command: "print"}},
 		},

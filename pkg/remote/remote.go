@@ -373,9 +373,8 @@ func (r *Runner) Run(ctx context.Context, params *Params) error {
 			return err
 		}
 		cacheKey = strconv.Itoa(int(randomNumber.Int64()))
-	} else {
-		cacheKey = cacheInvalidationKey(cacheKey, okteto.GetContext().Token, strings.Join(params.CommandFlags, " "))
 	}
+	cacheKey = cacheInvalidationKey(cacheKey, okteto.GetContext().Token, strings.Join(params.CommandFlags, " "))
 
 	b, err := yaml.Marshal(params.Deployable)
 	if err != nil {

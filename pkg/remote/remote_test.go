@@ -431,6 +431,37 @@ func TestRunCacheInvalidationKeyChangesWithTheCommandFlags(t *testing.T) {
 	require.Equal(t, cacheKeys[0], cacheKeys[2])
 }
 
+func TestRunHashesTheValuesIntoARandomCacheKey(t *testing.T) {
+	originalStore := okteto.CurrentStore
+	t.Cleanup(func() { okteto.CurrentStore = originalStore })
+	okteto.CurrentStore = &okteto.ContextStore{
+		CurrentContext: "test",
+		Contexts:       map[string]*okteto.Context{"test": {Namespace: "namespace", Token: "context-value-0123"}},
+	}
+	fs := afero.NewMemMapFs()
+	var cacheKey string
+	rdc := Runner{
+		builder: fakeBuilder{assertOptions: func(o *types.BuildOptions) {
+			cacheKey = buildArgValue(o.BuildArgs, constants.OktetoInvalidateCacheEnvVar)
+		}},
+		fs:                   fs,
+		workingDirectoryCtrl: filesystem.NewFakeWorkingDirectoryCtrl(filepath.Clean("/")),
+		temporalCtrl:         filesystem.NewTemporalDirectoryCtrl(fs),
+		oktetoClientProvider: client.NewFakeOktetoClientProvider(&client.FakeOktetoClient{Users: client.NewFakeUsersClient(&types.User{})}),
+		ioCtrl:               io.NewIOController(),
+		getEnviron:           func() []string { return []string{} },
+		generateSocketName:   fakeNameGenerator{name: "test"}.GenerateName,
+	}
+
+	err := rdc.Run(context.Background(), &Params{
+		Manifest:     &model.Manifest{Deploy: &model.DeployInfo{}},
+		CommandFlags: []string{"--var 'A=1'"},
+	})
+
+	require.NoError(t, err)
+	require.Regexp(t, "^[0-9a-f]{64}$", cacheKey)
+}
+
 // buildArgValue returns the value of the build arg name, or "" when it isn't set
 func buildArgValue(buildArgs []string, name string) string {
 	for _, arg := range buildArgs {

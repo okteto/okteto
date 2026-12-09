@@ -58,7 +58,10 @@ func TestRunTestMasksContextValues(t *testing.T) {
 		Executor: printingExecutor{output: "values: context-value-0123 cluster-value-4567"},
 		Fs:       afero.NewMemMapFs(),
 	}
-	err := runner.RunTest(context.Background(), TestParameters{
+	// a canceled context keeps the platform environment request off the network
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := runner.RunTest(ctx, TestParameters{
 		Deployable: Entity{
 			Commands: []model.DeployCommand{{Name: "print", Command: "print"}},
 		},
