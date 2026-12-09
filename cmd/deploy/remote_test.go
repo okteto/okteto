@@ -215,6 +215,13 @@ func TestGetCommandFlags(t *testing.T) {
 	}
 }
 
+func TestGetVarFlagsLeavesOutTheName(t *testing.T) {
+	flags, err := GetVarFlags([]string{"A=multi word value", "B=1"})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"--var 'A=multi word value' --var B=1"}, flags)
+}
+
 func Test_newRemoteDeployer(t *testing.T) {
 	getBuildEnvVars := func() map[string]string { return nil }
 	getDependencyEnvVars := func(_ environGetter) map[string]string { return nil }

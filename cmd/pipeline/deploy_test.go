@@ -14,6 +14,7 @@
 package pipeline
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -29,9 +30,11 @@ import (
 	"github.com/okteto/okteto/pkg/analytics"
 	"github.com/okteto/okteto/pkg/cmd/pipeline"
 	"github.com/okteto/okteto/pkg/constants"
+	oktetoLog "github.com/okteto/okteto/pkg/log"
 	"github.com/okteto/okteto/pkg/model/utils"
 	"github.com/okteto/okteto/pkg/okteto"
 	"github.com/okteto/okteto/pkg/types"
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	apiv1 "k8s.io/api/core/v1"
@@ -233,6 +236,38 @@ func TestDeployPipelineSuccessful(t *testing.T) {
 	}
 	err := pc.ExecuteDeployPipeline(ctx, opts)
 	assert.NoError(t, err)
+}
+
+func TestDeployPipelineDoesNotLogTheRepositoryUserInfo(t *testing.T) {
+	out := &bytes.Buffer{}
+	oktetoLog.Init(logrus.InfoLevel)
+	oktetoLog.SetOutputFormat(oktetoLog.PlainFormat)
+	oktetoLog.SetOutput(out)
+	t.Cleanup(func() { oktetoLog.Init(logrus.InfoLevel) })
+	okteto.CurrentStore = &okteto.ContextStore{
+		CurrentContext: "test",
+		Contexts: map[string]*okteto.Context{
+			"test": {},
+		},
+	}
+	pc := &Command{
+		okClient: &client.FakeOktetoClient{
+			PipelineClient: client.NewFakePipelineClient(&client.FakePipelineResponses{
+				DeployResponse: &types.GitDeployResponse{Action: &types.Action{ID: "test", Name: "test"}},
+			}),
+		},
+		k8sClientProvider: test.NewFakeK8sProvider(),
+	}
+	opts := &DeployOptions{
+		Repository: "https://user:abc123@gitlab.example.com/group/repo.git",
+		Name:       "test",
+	}
+
+	err := pc.ExecuteDeployPipeline(context.Background(), opts)
+
+	require.NoError(t, err)
+	require.Contains(t, out.String(), "repository=https://gitlab.example.com/group/repo")
+	require.NotContains(t, out.String(), "abc123")
 }
 
 func TestDeployPipelineSuccessfulWithWait(t *testing.T) {
