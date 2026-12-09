@@ -58,8 +58,6 @@ type oktetoRegistryInterface interface {
 // oktetoBuilderConfigInterface returns the configuration that the builder has for the registry and project
 type oktetoBuilderConfigInterface interface {
 	HasGlobalAccess() bool
-	IsCleanProject() bool
-	GetGitCommit() string
 	IsOkteto() bool
 	GetAnonymizedRepo() string
 }
@@ -339,7 +337,7 @@ func (ob *OktetoBuilder) buildService(ctx context.Context, svcToBuild *buildType
 	svcToBuild.Metadata().ContextTransferDuration = contextTransferDuration
 
 	if err != nil {
-		svcToBuild.Metadata().ErrorReason = err.Error()
+		svcToBuild.Metadata().ErrorReason = imageBuildErrorReason(err)
 		if ctx.Err() != nil {
 			// Cancelled because another build failed or the command was interrupted
 			svcToBuild.Metadata().ErrorReason = "cancelled"
@@ -352,7 +350,7 @@ func (ob *OktetoBuilder) buildService(ctx context.Context, svcToBuild *buildType
 }
 
 // buildServiceImages builds the images for the given service.
-// if service has volumes to include but is not okteto, an error is returned.
+// if service has no Dockerfile, it is skipped and an empty reference is returned.
 // Returned image reference includes the digest
 func (bc *OktetoBuilder) buildServiceImages(ctx context.Context, manifest *model.Manifest, svc *buildTypes.BuildInfo, options *types.BuildOptions, runner basic.Builder) (string, error) {
 	buildSvcInfo := manifest.Build[svc.Name()]
@@ -362,7 +360,7 @@ func (bc *OktetoBuilder) buildServiceImages(ctx context.Context, manifest *model
 		return bc.buildSvcFromDockerfile(ctx, manifest, svc, options, runner)
 
 	default:
-		bc.ioCtrl.Logger().Info(fmt.Sprintf("could not build service %s, due to not having Dockerfile defined or volumes to include", svc.Name()))
+		bc.ioCtrl.Logger().Info(fmt.Sprintf("could not build service %s, due to not having Dockerfile defined", svc.Name()))
 	}
 	return "", nil
 }
@@ -402,12 +400,12 @@ func (bc *OktetoBuilder) buildSvcFromDockerfile(ctx context.Context, manifest *m
 
 	// check that all tags are pushed and return the first one to not break any scenario
 	for idx, tag := range tags {
-		// check if the image is pushed to the dev registry if DevTag is set
+		// check if the image is pushed to the registry
 		reference := tag
 		var digest string
 		var err error
 
-		// Retry up to 3 times with 2 second delays
+		// Try up to 3 times with 2 second delays
 		for attempt := 1; attempt <= 3; attempt++ {
 			digest, err = bc.Registry.GetImageTagWithDigest(reference)
 			if err == nil {
@@ -485,7 +483,7 @@ func validateServices(buildSection build.ManifestBuild, svcsToBuild []string) er
 		}
 	}
 	if len(invalid) != 0 {
-		return fmt.Errorf("invalid services names, not found at manifest: %v", invalid)
+		return fmt.Errorf("invalid service names, not found at manifest: %v", invalid)
 	}
 	return nil
 }

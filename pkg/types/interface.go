@@ -41,6 +41,7 @@ type UserInterface interface {
 	GetClusterInfo(ctx context.Context) (*ClusterInfo, error)
 	GetRegistryCredentials(ctx context.Context, host string) (dockertypes.AuthConfig, error)
 	GetExecutionEnv(ctx context.Context) (map[string]string, error)
+	GetExecutionFiles(ctx context.Context) ([]ExecutionFile, error)
 	GetKnownHostsConfig(ctx context.Context) (KnownHostsConfig, error)
 }
 
@@ -84,6 +85,7 @@ type OktetoClientProvider interface {
 // StreamInterface represents the streaming client
 type StreamInterface interface {
 	PipelineLogs(ctx context.Context, name, namespace, actionName string, timeout time.Duration) error
+	PipelineLogsTo(ctx context.Context, name, namespace, actionName string, timeout time.Duration, printLine, warn func(msg string)) error
 	DestroyAllLogs(ctx context.Context, namespace string, timeout time.Duration) error
 }
 

@@ -40,6 +40,78 @@ import (
 	"k8s.io/utils/ptr"
 )
 
+func TestInferAutocreateImageFromBuildSetsBuildImageReference(t *testing.T) {
+	manifest := &Manifest{
+		Build: build.ManifestBuild{
+			"my-api": &build.Info{},
+		},
+		Dev: ManifestDevs{
+			"my-api": &Dev{Autocreate: true},
+		},
+	}
+
+	manifest.InferAutocreateImageFromBuild("my-api")
+
+	require.Equal(t, "${OKTETO_BUILD_MY_API_IMAGE}", manifest.Dev["my-api"].Image)
+}
+
+func TestInferAutocreateImageFromBuildKeepsExplicitImage(t *testing.T) {
+	manifest := &Manifest{
+		Build: build.ManifestBuild{
+			"api": &build.Info{},
+		},
+		Dev: ManifestDevs{
+			"api": &Dev{Autocreate: true, Image: "python:alpine"},
+		},
+	}
+
+	manifest.InferAutocreateImageFromBuild("api")
+
+	require.Equal(t, "python:alpine", manifest.Dev["api"].Image)
+}
+
+func TestInferAutocreateImageFromBuildSkipsDevWithoutSameNameBuild(t *testing.T) {
+	manifest := &Manifest{
+		Build: build.ManifestBuild{
+			"other": &build.Info{},
+		},
+		Dev: ManifestDevs{
+			"api": &Dev{Autocreate: true},
+		},
+	}
+
+	manifest.InferAutocreateImageFromBuild("api")
+
+	require.Empty(t, manifest.Dev["api"].Image)
+}
+
+func TestInferAutocreateImageFromBuildSkipsDevWithoutAutocreate(t *testing.T) {
+	manifest := &Manifest{
+		Build: build.ManifestBuild{
+			"api": &build.Info{},
+		},
+		Dev: ManifestDevs{
+			"api": &Dev{},
+		},
+	}
+
+	manifest.InferAutocreateImageFromBuild("api")
+
+	require.Empty(t, manifest.Dev["api"].Image)
+}
+
+func TestInferAutocreateImageFromBuildIgnoresUnknownDev(t *testing.T) {
+	manifest := &Manifest{
+		Build: build.ManifestBuild{
+			"api": &build.Info{},
+		},
+	}
+
+	manifest.InferAutocreateImageFromBuild("api")
+
+	require.Empty(t, manifest.Dev)
+}
+
 func TestManifestExpandDevEnvs(t *testing.T) {
 	tests := []struct {
 		manifest         *Manifest
@@ -207,7 +279,7 @@ func TestManifestExpandEnvs(t *testing.T) {
 		expectedErr     bool
 	}{
 		{
-			name: "expand envs on command",
+			name: "does not expand envs on command",
 			envs: map[string]string{
 				"OKTETO_GIT_COMMIT": "dev",
 			},
@@ -220,7 +292,7 @@ deploy:
 			expectedCommand: "okteto build -t okteto.dev/api:${OKTETO_GIT_COMMIT} api",
 		},
 		{
-			name: "expand envs on command without env var set",
+			name: "does not expand envs on command without env var set",
 			envs: map[string]string{},
 			manifest: []byte(`icon: https://apps.okteto.com/movies/icon.png
 deploy:
@@ -261,7 +333,7 @@ func Test_validateDivert(t *testing.T) {
 		{
 			name: "divert-ok-with-port",
 			divert: DivertDeploy{
-				Driver:               constants.OktetoDivertNginxDriver,
+				Driver:               constants.OktetoDivertGatewayAPIDriver,
 				Namespace:            "namespace",
 				DeprecatedService:    "service",
 				DeprecatedPort:       8080,
@@ -272,7 +344,7 @@ func Test_validateDivert(t *testing.T) {
 		{
 			name: "divert-ok-without-service",
 			divert: DivertDeploy{
-				Driver:               constants.OktetoDivertNginxDriver,
+				Driver:               constants.OktetoDivertGatewayAPIDriver,
 				Namespace:            "namespace",
 				DeprecatedService:    "",
 				DeprecatedPort:       8080,
@@ -283,7 +355,7 @@ func Test_validateDivert(t *testing.T) {
 		{
 			name: "divert-ok-without-deployment",
 			divert: DivertDeploy{
-				Driver:               constants.OktetoDivertNginxDriver,
+				Driver:               constants.OktetoDivertGatewayAPIDriver,
 				Namespace:            "namespace",
 				DeprecatedService:    "service",
 				DeprecatedPort:       8080,
@@ -294,7 +366,7 @@ func Test_validateDivert(t *testing.T) {
 		{
 			name: "divert-ok-without-port",
 			divert: DivertDeploy{
-				Driver:               constants.OktetoDivertNginxDriver,
+				Driver:               constants.OktetoDivertGatewayAPIDriver,
 				Namespace:            "namespace",
 				DeprecatedService:    "service",
 				DeprecatedDeployment: "deployment",
@@ -304,13 +376,39 @@ func Test_validateDivert(t *testing.T) {
 		{
 			name: "divert-ko-without-namespace",
 			divert: DivertDeploy{
-				Driver:               constants.OktetoDivertNginxDriver,
+				Driver:               constants.OktetoDivertGatewayAPIDriver,
 				Namespace:            "",
 				DeprecatedService:    "service",
 				DeprecatedPort:       8080,
 				DeprecatedDeployment: "deployment",
 			},
 			expectedErr: fmt.Errorf("the field 'deploy.divert.namespace' is mandatory"),
+		},
+		{
+			name: "divert-ko-gateway-api-with-virtual-services",
+			divert: DivertDeploy{
+				Driver:          constants.OktetoDivertGatewayAPIDriver,
+				Namespace:       "namespace",
+				VirtualServices: []DivertVirtualService{{Name: "vs", Namespace: "namespace"}},
+			},
+			expectedErr: fmt.Errorf("the field 'deploy.divert.virtualServices' is not supported with the gateway-api driver"),
+		},
+		{
+			name: "divert-ko-gateway-api-with-hosts",
+			divert: DivertDeploy{
+				Driver:    constants.OktetoDivertGatewayAPIDriver,
+				Namespace: "namespace",
+				Hosts:     []DivertHost{{VirtualService: "vs", Namespace: "namespace"}},
+			},
+			expectedErr: fmt.Errorf("the field 'deploy.divert.hosts' is not supported with the gateway-api driver"),
+		},
+		{
+			name: "divert-ko-with-nginx-driver",
+			divert: DivertDeploy{
+				Driver:    "nginx",
+				Namespace: "namespace",
+			},
+			expectedErr: fmt.Errorf("the divert driver 'nginx' isn't supported"),
 		},
 	}
 
@@ -855,7 +953,7 @@ func TestInferFromStackWithVolumeMounts(t *testing.T) {
 	err = fs.MkdirAll(oktetoHome, 0700)
 	require.NoError(t, err)
 
-	// Set the Okteto home to facilitate where the dockerfile will be created
+	// Set the Okteto home to control where the dockerfile will be created
 	t.Setenv(constants.OktetoFolderEnvVar, oktetoHome)
 
 	expectedContext, err := filepath.Abs(".")
@@ -919,6 +1017,47 @@ func TestInferFromStackWithVolumeMounts(t *testing.T) {
 	// Ensure Dockerfile was generated as it is expected in this scenario
 	expected := "FROM okteto.dev/test:my-tag\nCOPY ./nginx.conf /etc/nginx/nginx.conf\n"
 	require.Equal(t, expected, string(dockerfileContent))
+}
+
+func TestInferFromStackKeepsManifestDevWithVolumeMounts(t *testing.T) {
+	dirtest := t.TempDir()
+	manifestDev := &Dev{
+		Name:    "test",
+		Image:   "okteto/dev:latest",
+		Command: Command{Values: []string{"bash"}},
+	}
+	currentManifest := &Manifest{
+		Fs:    afero.NewMemMapFs(),
+		Dev:   ManifestDevs{"test": manifestDev},
+		Build: build.ManifestBuild{},
+		Deploy: &DeployInfo{
+			Image: constants.OktetoPipelineRunnerImage,
+			ComposeSection: &ComposeSectionInfo{
+				Stack: &Stack{
+					Services: map[string]*Service{
+						"test": {
+							Build:   &build.Info{Context: dirtest, Dockerfile: "Dockerfile"},
+							Command: Command{Values: []string{"npm", "start"}},
+							VolumeMounts: []build.VolumeMounts{
+								{
+									LocalPath:  dirtest,
+									RemotePath: "/app",
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	result, err := currentManifest.InferFromStack(dirtest)
+	require.NoError(t, err)
+
+	// the dev section from the okteto manifest wins over the one inferred from compose
+	require.Same(t, manifestDev, result.Dev["test"])
+	require.Equal(t, "okteto/dev:latest", result.Dev["test"].Image)
+	require.Equal(t, []string{"bash"}, result.Dev["test"].Command.Values)
 }
 
 func TestSetBuildDefaults(t *testing.T) {
@@ -994,7 +1133,7 @@ func Test_getManifestFromFile(t *testing.T) {
         image: test`),
 		},
 		{
-			name:          "manifestPath to a invalid compose file with empty service",
+			name:          "manifestPath to an invalid compose file with empty service",
 			manifestBytes: nil,
 			composeBytes: []byte(`services:
     test:
@@ -1030,7 +1169,7 @@ sync:
 			composeBytes: nil,
 		},
 		{
-			name:          "manifestPath to not existent okteto manifest, no compose file",
+			name:          "manifestPath to non-existent okteto manifest, no compose file",
 			manifestBytes: nil,
 			composeBytes:  nil,
 			expectedErr:   discovery.ErrOktetoManifestNotFound,
@@ -1687,7 +1826,7 @@ func TestRead(t *testing.T) {
 					ComposeSection: nil,
 					Endpoints:      nil,
 					Divert: &DivertDeploy{
-						Driver:               "nginx",
+						Driver:               "gateway-api",
 						Namespace:            "staging",
 						DeprecatedService:    "service-b",
 						DeprecatedDeployment: "",
@@ -1744,7 +1883,7 @@ func TestPathExistsAndDirError(t *testing.T) {
 		expected   bool
 	}{
 		{
-			name:       "error: path doesn't exits",
+			name:       "error: path doesn't exist",
 			createFile: false,
 			expected:   false,
 		},
@@ -2117,7 +2256,7 @@ func TestDivertDeployIsEmpty(t *testing.T) {
 		{
 			name: "Non-empty Driver",
 			d: &DivertDeploy{
-				Driver: "nginx",
+				Driver: "gateway-api",
 			},
 			want: false,
 		},
@@ -2200,4 +2339,66 @@ func TestDivertDeployIsEmpty(t *testing.T) {
 			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+func TestRead_RejectsInvalidDependenciesGraph(t *testing.T) {
+	manifest := []byte(`
+dependencies:
+  a:
+    repository: https://github.com/okteto/a
+    depends_on: b
+  b:
+    repository: https://github.com/okteto/b
+    depends_on: a
+deploy:
+  - echo "must not run"`)
+
+	_, err := Read(manifest)
+
+	require.EqualError(t, err, "manifest validation failed: cyclic dependency found between dependencies a and b")
+}
+
+func TestRead_AcceptsDependenciesGraph(t *testing.T) {
+	manifest := []byte(`
+dependencies:
+  backend:
+    repository: https://github.com/okteto/backend
+    depends_on: [database]
+  database:
+    repository: https://github.com/okteto/database
+deploy:
+  - echo "deploy"`)
+
+	m, err := Read(manifest)
+
+	require.NoError(t, err)
+	require.Equal(t, deps.DependsOn{"database"}, m.Dependencies["backend"].DependsOn)
+}
+
+func TestRead_TranslatesLegacyNginxDivertDriver(t *testing.T) {
+	manifest := []byte(`
+deploy:
+  divert:
+    driver: nginx
+    namespace: staging`)
+
+	m, err := Read(manifest)
+
+	require.NoError(t, err)
+	require.Equal(t, constants.OktetoDivertGatewayAPIDriver, m.Deploy.Divert.Driver)
+}
+
+func TestRead_LegacyNginxDivertDriverUsesGatewayAPIValidation(t *testing.T) {
+	manifest := []byte(`
+deploy:
+  divert:
+    driver: nginx
+    namespace: staging
+    virtualServices:
+      - name: vs
+        namespace: staging`)
+
+	_, err := Read(manifest)
+
+	require.EqualError(t, err, "the field 'deploy.divert.virtualServices' is not supported with the gateway-api driver")
 }

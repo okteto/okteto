@@ -17,10 +17,59 @@ import (
 	"context"
 	"testing"
 
+	oktetoLog "github.com/okteto/okteto/pkg/log"
 	"github.com/okteto/okteto/pkg/model"
+	"github.com/okteto/okteto/pkg/okteto"
 	"github.com/spf13/afero"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
+
+func TestRunTestMasksCommandOutput(t *testing.T) {
+	setFakeOktetoContext(t)
+	out := captureLogOutput(t)
+	oktetoLog.AddMaskedWord("platform-secret")
+
+	runner := &TestRunner{
+		Executor: printingExecutor{output: "token: platform-secret"},
+		Fs:       afero.NewMemMapFs(),
+	}
+	err := runner.RunTest(context.Background(), TestParameters{
+		Deployable: Entity{
+			Commands: []model.DeployCommand{{Name: "print", Command: "print"}},
+		},
+	})
+
+	require.NoError(t, err)
+	assert.Contains(t, out.String(), "token: ***")
+	assert.NotContains(t, out.String(), "platform-secret")
+}
+
+func TestRunTestMasksContextValues(t *testing.T) {
+	setFakeOktetoContext(t)
+	okteto.GetContext().Token = "context-value-0123"
+	okteto.GetContext().Cfg = &clientcmdapi.Config{
+		AuthInfos: map[string]*clientcmdapi.AuthInfo{"test": {Token: "cluster-value-4567"}},
+	}
+	out := captureLogOutput(t)
+
+	runner := &TestRunner{
+		Executor: printingExecutor{output: "values: context-value-0123 cluster-value-4567"},
+		Fs:       afero.NewMemMapFs(),
+	}
+	// a canceled context keeps the platform environment request off the network
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := runner.RunTest(ctx, TestParameters{
+		Deployable: Entity{
+			Commands: []model.DeployCommand{{Name: "print", Command: "print"}},
+		},
+	})
+
+	require.NoError(t, err)
+	assert.Contains(t, out.String(), "values: *** ***")
+}
 
 func TestTestRunner(t *testing.T) {
 	setFakeOktetoContext(t)

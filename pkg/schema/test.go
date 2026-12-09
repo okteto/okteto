@@ -23,7 +23,7 @@ func (test) JSONSchema() *jsonschema.Schema {
 	testProps.Set("artifacts", &jsonschema.Schema{
 		Type:        &jsonschema.Type{Types: []string{"array"}},
 		Title:       "artifacts",
-		Description: withManifestRefDocLink("A list of files and/or folder to be exported after the execution of the tests. They will be added relative to root context of the tests. If you want to export coverage reports and test results this is where they should go.", "artifacts-string-optional"),
+		Description: withManifestRefDocLink("A list of files and/or folders to be exported after the execution of the tests. They will be added relative to root context of the tests. If you want to export coverage reports and test results this is where they should go.", "artifacts-string-optional"),
 		Items: &jsonschema.Schema{
 			Type: &jsonschema.Type{Types: []string{"string"}},
 		},
@@ -80,6 +80,16 @@ func (test) JSONSchema() *jsonschema.Schema {
 		Description: withManifestRefDocLink("A list of Test Containers this test depends on. When a Test Container is executed, all its dependencies are executed first. The Test Containers defined in depends_on must exist in the current Okteto Manifest.", "depends_on-string-optional"),
 		Items: &jsonschema.Schema{
 			Type: &jsonschema.Type{Types: []string{"string"}},
+		},
+	})
+
+	testProps.Set("profiles", &jsonschema.Schema{
+		Type:        &jsonschema.Type{Types: []string{"array"}},
+		Title:       "profiles",
+		Description: "A list of profiles the Test Container belongs to. Unless Test Containers are named in the command, 'okteto test' only runs the ones without profiles. Enable a profile with 'okteto test --profile <name>' or the OKTETO_PROFILES environment variable to run its Test Containers too. Their dependencies must have no profiles or an enabled profile.",
+		Items: &jsonschema.Schema{
+			Type:    &jsonschema.Type{Types: []string{"string"}},
+			Pattern: `^[a-zA-Z0-9][a-zA-Z0-9_.-]*$`, // the same format as Docker Compose, also allowing single-character names
 		},
 	})
 

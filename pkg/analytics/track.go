@@ -14,7 +14,6 @@
 package analytics
 
 import (
-	"net"
 	"net/http"
 	"os"
 	"regexp"
@@ -33,6 +32,14 @@ const (
 	// skipcq GSC-G101
 	// This is mixpanel's public token, is needed to send analytics to the project
 	mixpanelToken = "92fe782cdffa212d8f03861fbf1ea301"
+
+	// analyticsConnectTimeout bounds opening a connection to analytics.okteto.com,
+	// or to the HTTPS_PROXY in front of it, e.g. a proxy that drops packets. It covers
+	// the DNS lookup too, and leaves room for one lost SYN, which TCP resends after 1s.
+	analyticsConnectTimeout = 2 * time.Second
+
+	// analyticsSkipWindow is how long analytics requests are skipped after one times out.
+	analyticsSkipWindow = time.Minute
 
 	downEvent                     = "Down"
 	downVolumesEvent              = "DownVolumes"
@@ -64,17 +71,18 @@ var (
 )
 
 func init() {
-	c := &http.Client{
-		Timeout: time.Second * 5,
-		Transport: &http.Transport{
-			Dial: (&net.Dialer{
-				Timeout: 5 * time.Second,
-			}).Dial,
-			TLSHandshakeTimeout: 5 * time.Second,
-		},
-	}
+	mixpanelClient = mixpanel.NewFromClient(newMixpanelHTTPClient(), mixpanelToken, "https://analytics.okteto.com")
+}
 
-	mixpanelClient = mixpanel.NewFromClient(c, mixpanelToken, "https://analytics.okteto.com")
+// newMixpanelHTTPClient returns the HTTP client used to send analytics. It honors
+// HTTPS_PROXY / NO_PROXY, so users who can only reach the internet through a proxy
+// still send events. Events are sent while the command runs, so after a request
+// times out the next ones are skipped for a while (analyticsTransport).
+func newMixpanelHTTPClient() *http.Client {
+	return &http.Client{
+		Timeout:   time.Second * 5,
+		Transport: newAnalyticsTransport(analyticsConnectTimeout, analyticsSkipWindow),
+	}
 }
 
 // TrackNamespace sends a tracking event to mixpanel when the user changes a namespace
@@ -85,7 +93,7 @@ func TrackNamespace(success, withArg bool) {
 	track(namespaceEvent, success, props)
 }
 
-// TrackCreateNamespace sends a tracking event to mixpanel when the creates a namespace
+// TrackCreateNamespace sends a tracking event to mixpanel when the user creates a namespace
 func TrackCreateNamespace(success bool) {
 	track(namespaceCreateEvent, success, nil)
 }
@@ -95,7 +103,7 @@ func TrackDeleteNamespace(success bool) {
 	track(namespaceDeleteEvent, success, nil)
 }
 
-// TrackPreviewDeploy sends a tracking event to mixpanel when the creates a preview environment
+// TrackPreviewDeploy sends a tracking event to mixpanel when the user creates a preview environment
 func TrackPreviewDeploy(success bool, scope string) {
 	props := map[string]any{
 		"scope": scope,
@@ -103,7 +111,7 @@ func TrackPreviewDeploy(success bool, scope string) {
 	track(previewDeployEvent, success, props)
 }
 
-// TrackPreviewDestroy sends a tracking event to mixpanel when the deletes a preview environment
+// TrackPreviewDestroy sends a tracking event to mixpanel when the user deletes a preview environment
 func TrackPreviewDestroy(success bool) {
 	track(previewDestroyEvent, success, nil)
 }
@@ -201,7 +209,7 @@ func TrackSignup(success bool, userID string) {
 	track(signupEvent, success, nil)
 }
 
-// TrackContext sends a tracking event to mixpanel when the user use context in
+// TrackContext sends a tracking event to mixpanel when the user uses okteto context
 func TrackContext(success bool) {
 	if config.RunningInInstaller() {
 		return
@@ -223,12 +231,12 @@ func TrackStackWarnings(warnings []string) {
 	}
 }
 
-// TrackBuildPullError sends a tracking event to mixpanel when the build was success but the image can't be pulled from registry
+// TrackBuildPullError sends a tracking event to mixpanel when the build was successful but the image can't be pulled from registry
 func TrackBuildPullError(success bool) {
 	track(buildPullErrorEvent, success, nil)
 }
 
-// TrackContextDelete sends a tracking event to mixpanel indicating one or more context have been deleted
+// TrackContextDelete sends a tracking event to mixpanel indicating one or more contexts have been deleted
 func TrackContextDelete(ctxs int, success bool) {
 	props := map[string]any{
 		"totalContextsDeleted": ctxs,
@@ -240,8 +248,21 @@ func track(event string, success bool, props map[string]any) {
 	if !analyticsEnabled() {
 		return
 	}
+	if props == nil {
+		props = map[string]any{}
+	}
+	addTrackProperties(props, success)
 
-	// skip events from nested okteto deploys and manifest dependencies
+	e := &mixpanel.Event{Properties: props}
+	if err := mixpanelClient.Track(getTrackID(), event, e); err != nil {
+		oktetoLog.Infof("Failed to send analytics: %s", err)
+	}
+}
+
+// addTrackProperties adds the properties track() sends on every event.
+// Must only be called after analyticsEnabled() returns true.
+func addTrackProperties(props map[string]any, success bool) {
+	// record the origin so events from nested okteto deploys and manifest dependencies ("okteto-deploy") can be told apart
 	origin := config.GetDeployOrigin()
 
 	mpOS := ""
@@ -254,9 +275,6 @@ func track(event string, success bool, props map[string]any) {
 		mpOS = "Linux"
 	}
 
-	if props == nil {
-		props = map[string]any{}
-	}
 	props["$os"] = mpOS
 	props["version"] = config.VersionString
 	props["machine_id"] = get().MachineID
@@ -277,11 +295,6 @@ func track(event string, success bool, props map[string]any) {
 
 	props["context"] = okteto.GetContext().CompanyName
 	props["isTrial"] = okteto.GetContext().IsTrial
-
-	e := &mixpanel.Event{Properties: props}
-	if err := mixpanelClient.Track(getTrackID(), event, e); err != nil {
-		oktetoLog.Infof("Failed to send analytics: %s", err)
-	}
 }
 
 func disabledByOktetoAdmin() bool {

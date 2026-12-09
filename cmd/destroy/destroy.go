@@ -27,6 +27,7 @@ import (
 	"github.com/okteto/okteto/cmd/utils"
 	"github.com/okteto/okteto/cmd/utils/executor"
 	"github.com/okteto/okteto/pkg/analytics"
+	"github.com/okteto/okteto/pkg/catalog"
 	buildCmd "github.com/okteto/okteto/pkg/cmd/build"
 	"github.com/okteto/okteto/pkg/cmd/pipeline"
 	"github.com/okteto/okteto/pkg/config"
@@ -46,6 +47,7 @@ import (
 	"github.com/okteto/okteto/pkg/model"
 	"github.com/okteto/okteto/pkg/okteto"
 	oktetoPath "github.com/okteto/okteto/pkg/path"
+	"github.com/okteto/okteto/pkg/remote"
 	"github.com/okteto/okteto/pkg/types"
 	"github.com/okteto/okteto/pkg/validator"
 	"github.com/spf13/afero"
@@ -88,7 +90,7 @@ type Options struct {
 	// ManifestPathFlag is the option -f as introduced by the user when executing this command.
 	// This is stored at the configmap as filename to redeploy from the ui.
 	ManifestPathFlag string
-	// ManifestPath is the path to the manifest used though the command execution.
+	// ManifestPath is the path to the manifest used through the command execution.
 	// This might change its value during execution
 	ManifestPath        string
 	Name                string
@@ -102,6 +104,16 @@ type Options struct {
 	DestroyAll          bool
 	RunInRemote         bool
 	RunInRemoteSet      bool
+
+	// CatalogSecretVariables are the catalog secret variables of the development environment. They are read from the
+	// env before any variable is loaded
+	CatalogSecretVariables catalog.SecretVariables
+	// catalogSecretVariablesToForward are the catalog secret variables remote-run gets the values of. They are empty
+	// when the destroy commands need none
+	catalogSecretVariablesToForward catalog.SecretVariables
+	// GitCredentialsEndpoint is the URL the Git credential helper gets the credentials from that Okteto sets on its
+	// installer. It is read from the env before any variable is loaded
+	GitCredentialsEndpoint string
 }
 
 type destroyInterface interface {
@@ -153,10 +165,13 @@ If you need to destroy external resources (like s3 buckets or other Cloud resour
 `,
 		Args: utils.NoArgsAccepted("https://okteto.com/docs/reference/okteto-cli/#destroy"),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			readCatalogSecretVariables(options)
+			options.GitCredentialsEndpoint = remote.GitCredentialsEndpointFromEnv()
+
 			options.RunInRemoteSet = cmd.Flags().Changed("remote")
 
 			if options.ManifestPath != "" {
-				// if path is absolute, its transformed to rel from root
+				// if path is absolute, it's transformed to rel from root
 				initialCWD, err := os.Getwd()
 				if err != nil {
 					return fmt.Errorf("failed to get the current working directory: %w", err)
@@ -259,7 +274,7 @@ If you need to destroy external resources (like s3 buckets or other Cloud resour
 				},
 			}
 
-			// We need to create a custom kubeconfig file to avoid to modify the user's kubeconfig when running the
+			// We need to create a custom kubeconfig file to avoid modifying the user's kubeconfig when running the
 			// destroy operation locally. This kubeconfig contains the kubernetes configuration got from the okteto
 			// context
 			kubeconfigPath := getTempKubeConfigFile(options.Name)
@@ -287,14 +302,14 @@ If you need to destroy external resources (like s3 buckets or other Cloud resour
 	return cmd
 }
 
-// getTempKubeConfigFile creates the temporal kubernetes config file needed to avoid to modify the user's kubeconfig
+// getTempKubeConfigFile creates the temporary kubernetes config file needed to avoid modifying the user's kubeconfig
 func getTempKubeConfigFile(name string) string {
 	tempKubeconfigFileName := fmt.Sprintf("kubeconfig-destroy-%s-%d", name, time.Now().UnixMilli())
 	return filepath.Join(config.GetOktetoHome(), tempKubeconfigFileName)
 }
 
 func shouldRunInRemote(opts *Options) bool {
-	// already in remote so we need to deploy locally
+	// already in remote so we need to destroy locally
 	if env.LoadBoolean(constants.OktetoDeployRemote) {
 		return false
 	}
@@ -305,7 +320,7 @@ func shouldRunInRemote(opts *Options) bool {
 			return false
 		}
 
-		// the user forces manifest.deploy.remote=false
+		// the user forces manifest.destroy.remote=false
 		if opts.Manifest != nil && opts.Manifest.Destroy != nil {
 			if opts.Manifest.Destroy.Remote != nil && !*opts.Manifest.Destroy.Remote {
 				return false
@@ -460,6 +475,17 @@ func (dc *destroyCommand) destroy(ctx context.Context, opts *Options) error {
 
 	os.Setenv(constants.OktetoNameEnvVar, opts.Name)
 
+	// no stage is set yet, and the json output drops the lines logged without one. On an error, the stage stays set
+	// for the error status and the error the command ends with
+	oktetoLog.SetStage(catalog.SecretVariablesStage)
+	if err := checkCatalogSecretVariables(opts); err != nil {
+		if err := dc.ConfigMapHandler.setErrorStatus(ctx, cfg, data, err); err != nil {
+			return err
+		}
+		return err
+	}
+	oktetoLog.SetStage("")
+
 	if opts.DestroyDependencies {
 		if err := dc.destroyDependencies(ctx, opts); err != nil {
 			if err := dc.ConfigMapHandler.setErrorStatus(ctx, cfg, data, err); err != nil {
@@ -479,8 +505,8 @@ func (dc *destroyCommand) destroy(ctx context.Context, opts *Options) error {
 	}
 
 	var commandErr error
-	// As the destroy only execute the commands within the destroy section, if there are no commands,
-	// it should be executed
+	// As the destroy only executes the commands within the destroy section, if there are no commands,
+	// it should not be executed
 	if opts.Manifest.Destroy != nil && len(opts.Manifest.Destroy.Commands) > 0 {
 		// call to specific Destroy logic
 		destroyer := dc.getDestroyer(opts, buildCtrl.GetConnector())
@@ -522,6 +548,34 @@ func (dc *destroyCommand) destroy(ctx context.Context, opts *Options) error {
 	}
 
 	return commandErr
+}
+
+// readCatalogSecretVariables reads the catalog secret variables the backend sets on the installer job. It has to run
+// before the context is loaded, which sets .env files and Okteto Variables as env vars, and before stored variables
+// are loaded, as any of them can hold a variable with the same name
+func readCatalogSecretVariables(options *Options) {
+	options.CatalogSecretVariables = catalog.SecretVariablesFromEnv()
+}
+
+// checkCatalogSecretVariables checks the catalog secret variables before any destroy command runs, and keeps the ones
+// remote-run has to get the values of. A manifest without destroy commands needs none. A failed check doesn't stop a
+// force destroy: its commands run without the secret variables, as they already run despite their errors
+func checkCatalogSecretVariables(opts *Options) error {
+	if opts.Manifest.Destroy == nil || len(opts.Manifest.Destroy.Commands) == 0 {
+		return nil
+	}
+	secretVariables, err := catalog.CheckSecretVariables(opts.CatalogSecretVariables, catalog.DestroyPhase, func() bool {
+		return shouldRunInRemote(opts)
+	})
+	if err != nil && opts.ForceDestroy {
+		oktetoLog.Warning("Running the destroy commands without the catalog secret variables: %s", err)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	opts.catalogSecretVariablesToForward = secretVariables
+	return nil
 }
 
 func (dc *destroyCommand) destroyDependencies(ctx context.Context, opts *Options) error {
@@ -618,7 +672,7 @@ func (dc *destroyCommand) destroyHelmReleasesIfPresent(ctx context.Context, opts
 		}
 	}
 
-	// If the application to be destroyed was deployed with helm, we try to uninstall it to avoid to leave orphan release resources
+	// If the application to be destroyed was deployed with helm, we try to uninstall it to avoid leaving orphan release resources
 	for releaseName := range helmReleases {
 		oktetoLog.Debugf("uninstalling helm release '%s'", releaseName)
 		cmd := fmt.Sprintf(helmUninstallCommand, releaseName)

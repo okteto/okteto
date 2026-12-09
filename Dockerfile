@@ -1,26 +1,31 @@
 # Base image versions - Centralized version control for easier updates
 # Kubernetes tools (kubectl, Helm 3, Helm 4, kustomize)
-ARG KUBECTL_VERSION=1.35.9
-ARG HELM3_VERSION=3.22.0
-ARG HELM4_VERSION=4.2.4
+ARG KUBECTL_VERSION=1.35.11
+ARG HELM3_VERSION=3.22.1
+ARG HELM4_VERSION=4.3.2
 ARG KUSTOMIZE_VERSION=5.8.2
 # Okteto components
 ARG SYNCTHING_VERSION=2.1.3
 ARG SYNCTHING_SHA=sha256:8c8ff37ab6aa8be23b700648a90fa9412e214852e9fd6ea8477c8334792daec0
 # Base images
-ARG GOLANG_VERSION=1.26.8
-ARG GOLANG_SHA=sha256:dc9ad6c05acc7a88e5b71bde60a5fe3bd4b9f0db209011711b464107438a8107
-ARG ALPINE_VERSION=3.20
-ARG ALPINE_SHA=sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
+ARG GOLANG_VERSION=1.26.11
+ARG GOLANG_SHA=sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52
+ARG ALPINE_VERSION=3.23
+ARG ALPINE_SHA=sha256:85fe1e81d6758c208f3e1eed4338a1997e19d4be002d4dd32d3100c9a8c010a0
 ARG BUSYBOX_VERSION=1.36.1
 ARG BUSYBOX_SHA=sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
 ARG DEBIAN_BOOKWORM_SLIM_SHA=sha256:0104b334637a5f19aa9c983a91b54c89887c0984081f2068983107a6f6c21eeb
-ARG GIT_VERSION=2.42.0
+ARG GIT_VERSION=2.56.1
+# Minimum ca-certificates: 20261020-r0 drops the emSign roots behind the eMudhra compromise (CVE-2026-111943)
+ARG CA_CERTIFICATES_MIN_VERSION=20261020-r0
 
 # Stage 1: Prepare base components
 # SSL certificates for secure connections
 FROM alpine:${ALPINE_VERSION}@${ALPINE_SHA} AS certs
-RUN apk add --no-cache ca-certificates
+ARG CA_CERTIFICATES_MIN_VERSION
+RUN apk add --no-cache --upgrade \
+    "ca-certificates>=${CA_CERTIFICATES_MIN_VERSION}" \
+    "ca-certificates-bundle>=${CA_CERTIFICATES_MIN_VERSION}"
 
 # Stage 2: Prepare Okteto components to be copied to the final image
 # File synchronization tool
@@ -117,7 +122,7 @@ RUN curl -sLf --retry 3 -o helm.tar.gz \
 # Stage 3.4: Download git (Version control system)
 FROM debian:bookworm-slim@${DEBIAN_BOOKWORM_SLIM_SHA} AS git-builder
 
-ARG GIT_VERSION="2.42.0"
+ARG GIT_VERSION
 ENV CC=gcc
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -137,9 +142,11 @@ RUN make configure \
  && ./configure --prefix=/usr \
       CFLAGS="-static" LDFLAGS="-static" \
       NO_GETTEXT=YesPlease NO_PYTHON=YesPlease \
- && make -j"$(nproc)" \
- && make install \
+ && make NO_RUST=YesPlease -j"$(nproc)" \
+ && make NO_RUST=YesPlease install \
  && strip /usr/bin/git \
+ # Verify binary works
+ && /usr/bin/git --version | grep -qF "git version ${GIT_VERSION}" \
  && rm -rf /usr/src/git
 
 # Stage 4: Build the Okteto CLI
@@ -214,4 +221,4 @@ LABEL org.opencontainers.image.created="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
 # Disable spinner for cleaner logs in container environments
 ENV OKTETO_DISABLE_SPINNER=true
 # Set a colorful and informative prompt
-ENV PS1="\[\e[36m\]\${OKTETO_NAMESPACE:-okteto}:\e[32m\]\${OKTETO_NAME:-dev} \[\e[m\]\W> "
+ENV PS1="\[\e[36m\]\${OKTETO_NAMESPACE:-okteto}:\[\e[32m\]\${OKTETO_NAME:-dev} \[\e[m\]\W> "

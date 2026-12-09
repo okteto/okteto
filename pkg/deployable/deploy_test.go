@@ -15,9 +15,12 @@ package deployable
 
 import (
 	"context"
+	"os"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/okteto/okteto/cmd/utils/executor"
 	"github.com/okteto/okteto/internal/test"
 	"github.com/okteto/okteto/pkg/constants"
 	"github.com/okteto/okteto/pkg/divert"
@@ -30,14 +33,17 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"k8s.io/client-go/rest"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
 type fakeCmapHandler struct {
 	errUpdatingWithEnvs error
 	errAddingPhase      error
+	updatedEnvs         []string
 }
 
-func (f *fakeCmapHandler) UpdateEnvsFromCommands(context.Context, string, string, []string) error {
+func (f *fakeCmapHandler) UpdateEnvsFromCommands(_ context.Context, _ string, _ string, envs []string) error {
+	f.updatedEnvs = envs
 	return f.errUpdatingWithEnvs
 }
 
@@ -229,7 +235,7 @@ func TestRunDeployWithEmptyDeployable(t *testing.T) {
 		},
 		Deployable: Entity{
 			Divert: &model.DivertDeploy{
-				Driver: constants.OktetoDivertNginxDriver,
+				Driver: constants.OktetoDivertGatewayAPIDriver,
 			},
 		},
 	}
@@ -303,6 +309,52 @@ func TestRunCommandsSectionWithCommands(t *testing.T) {
 
 	require.NoError(t, err)
 	executor.AssertExpectations(t)
+}
+
+func TestRunCommandsSectionPersistedVariables(t *testing.T) {
+	setFakeOktetoContext(t)
+	executor := &fakeExecutor{}
+	cmapHandler := &fakeCmapHandler{}
+	r := DeployRunner{
+		Fs:               afero.NewMemMapFs(),
+		ConfigMapHandler: cmapHandler,
+		Executor:         executor,
+	}
+	command := model.DeployCommand{Name: "test command", Command: "echo"}
+	params := DeployParameters{
+		Variables: []string{
+			"USER_VAR=value",
+			"PLATFORM_CLIENT_ID=client",
+			"PLATFORM_TOKEN_FILE=/tmp/okteto-platform-1/PLATFORM_TOKEN_FILE",
+			// Same name as a platform variable, e.g. set again by a previous step
+			"PLATFORM_CLIENT_ID=other",
+		},
+		platformVariables: []string{
+			"PLATFORM_CLIENT_ID=client",
+			"PLATFORM_TOKEN_FILE=/tmp/okteto-platform-1/PLATFORM_TOKEN_FILE",
+		},
+		Deployable: Entity{Commands: []model.DeployCommand{command}},
+	}
+	// The commands still get the platform variables
+	executor.On("Execute", command, mock.MatchedBy(func(env []string) bool {
+		return slices.Contains(env, "PLATFORM_CLIENT_ID=client") &&
+			slices.Contains(env, "PLATFORM_TOKEN_FILE=/tmp/okteto-platform-1/PLATFORM_TOKEN_FILE")
+	})).Return(nil).Once()
+
+	err := r.runCommandsSection(context.Background(), params)
+
+	require.NoError(t, err)
+	executor.AssertExpectations(t)
+	assert.Equal(t, []string{"USER_VAR=value"}, cmapHandler.updatedEnvs)
+}
+
+func TestWithoutVariables(t *testing.T) {
+	vars := []string{"A=1", "B=2", "B=3", "C=4", "NO_VALUE"}
+
+	got := withoutVariables(vars, []string{"B=2", "C=4", "D=5"})
+
+	assert.Equal(t, []string{"A=1", "NO_VALUE"}, got)
+	assert.Equal(t, []string{"A=1", "B=2", "B=3", "C=4", "NO_VALUE"}, vars, "the input must not be modified")
 }
 
 func TestRunCommandsSectionWithErrorInCommands(t *testing.T) {
@@ -522,7 +574,7 @@ func TestDeployExternalWithErrorGettingClient(t *testing.T) {
 	require.ErrorIs(t, err, assert.AnError)
 }
 
-func TestCleaUp(t *testing.T) {
+func TestDeployRunnerCleanUp(t *testing.T) {
 	executor := &fakeExecutor{}
 	proxy := &fakeProxy{}
 	r := DeployRunner{
@@ -582,7 +634,7 @@ func TestEntityIsEmpty(t *testing.T) {
 			name: "Non-empty Divert",
 			e: Entity{
 				External: nil,
-				Divert:   &model.DivertDeploy{Driver: "nginx"},
+				Divert:   &model.DivertDeploy{Driver: "gateway-api"},
 				Commands: nil,
 			},
 			want: false,
@@ -608,7 +660,7 @@ func TestEntityIsEmpty(t *testing.T) {
 						Icon: "icon",
 					},
 				},
-				Divert:   &model.DivertDeploy{Driver: "nginx"},
+				Divert:   &model.DivertDeploy{Driver: "gateway-api"},
 				Commands: nil,
 			},
 			want: false,
@@ -621,4 +673,156 @@ func TestEntityIsEmpty(t *testing.T) {
 			assert.Equal(t, tt.want, got)
 		})
 	}
+}
+
+// newCatalogTestDeployRunner returns a runner whose commands run with e
+func newCatalogTestDeployRunner(e executor.ManifestExecutor, cmapHandler *fakeCmapHandler) DeployRunner {
+	proxy := &fakeProxy{}
+	proxy.On("GetPort").Return(80)
+	proxy.On("GetToken").Return("fake-token")
+	proxy.On("SetName", mock.Anything).Return()
+	proxy.On("Start").Return()
+	proxy.On("Shutdown", mock.Anything).Return(nil)
+	kubeconfigHandler := &fakeKubeconfigHandler{}
+	kubeconfigHandler.On("Modify", 80, "fake-token", "temp-kubeconfig").Return(nil)
+
+	return DeployRunner{
+		K8sClientProvider:  test.NewFakeK8sProvider(),
+		Proxy:              proxy,
+		Kubeconfig:         kubeconfigHandler,
+		TempKubeconfigFile: "temp-kubeconfig",
+		Fs:                 afero.NewMemMapFs(),
+		ConfigMapHandler:   cmapHandler,
+		Executor:           e,
+		IOCtrl:             io.NewIOController(),
+	}
+}
+
+func TestRunDeployAddsCatalogSecretVariablesOnlyToTheCommands(t *testing.T) {
+	setFakeOktetoContext(t)
+	exec := &fakeDestroyExecutor{}
+	cmapHandler := &fakeCmapHandler{}
+	r := newCatalogTestDeployRunner(exec, cmapHandler)
+
+	err := r.RunDeploy(context.Background(), DeployParameters{
+		Name:                   "test",
+		Namespace:              "test",
+		Variables:              []string{"CATALOG_TEST_TOKEN=from-var", "USER_VAR=value"},
+		CatalogSecretVariables: []string{"CATALOG_TEST_TOKEN=secret-value"},
+		Deployable: Entity{
+			Commands: []model.DeployCommand{{Name: "deploy", Command: "deploy"}},
+		},
+	})
+
+	require.NoError(t, err)
+	require.Len(t, exec.envs, 1)
+	fromVar := slices.Index(exec.envs[0], "CATALOG_TEST_TOKEN=from-var")
+	secret := slices.Index(exec.envs[0], "CATALOG_TEST_TOKEN=secret-value")
+	require.NotEqual(t, -1, fromVar)
+	require.Greater(t, secret, fromVar, "the secret has to win over the variables")
+	assert.Contains(t, cmapHandler.updatedEnvs, "USER_VAR=value")
+	assert.NotContains(t, cmapHandler.updatedEnvs, "CATALOG_TEST_TOKEN=secret-value")
+	assert.Empty(t, os.Getenv("CATALOG_TEST_TOKEN"))
+}
+
+func TestRunDeployMasksContextValues(t *testing.T) {
+	setFakeOktetoContext(t)
+	okteto.GetContext().Token = "context-value-0123"
+	okteto.GetContext().Cfg = &clientcmdapi.Config{
+		AuthInfos: map[string]*clientcmdapi.AuthInfo{"test": {Token: "cluster-value-4567"}},
+	}
+	out := captureLogOutput(t)
+	r := newCatalogTestDeployRunner(printingExecutor{output: "values: context-value-0123 cluster-value-4567"}, &fakeCmapHandler{})
+
+	// a canceled context keeps the platform environment request off the network
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := r.RunDeploy(ctx, DeployParameters{
+		Name:      "test",
+		Namespace: "test",
+		Deployable: Entity{
+			Commands: []model.DeployCommand{{Name: "print", Command: "print"}},
+		},
+	})
+
+	require.NoError(t, err)
+	assert.Contains(t, out.String(), "values: *** ***")
+}
+
+func TestRunDeployMasksShortCatalogSecretValues(t *testing.T) {
+	setFakeOktetoContext(t)
+	out := captureLogOutput(t)
+	r := newCatalogTestDeployRunner(printingExecutor{output: "pin: 1234"}, &fakeCmapHandler{})
+
+	err := r.RunDeploy(context.Background(), DeployParameters{
+		Name:                   "test",
+		Namespace:              "test",
+		CatalogSecretVariables: []string{"PIN=1234"},
+		Deployable: Entity{
+			Commands: []model.DeployCommand{{Name: "print", Command: "print"}},
+		},
+	})
+
+	require.NoError(t, err)
+	assert.Contains(t, out.String(), "pin: ***")
+	assert.NotContains(t, out.String(), "1234")
+}
+
+func TestRunDeployMasksTheShortLinesOfMultilineCatalogSecretValues(t *testing.T) {
+	setFakeOktetoContext(t)
+	out := captureLogOutput(t)
+	r := newCatalogTestDeployRunner(linePrintingExecutor{lines: []string{"pin: 1234", "5678"}}, &fakeCmapHandler{})
+
+	err := r.RunDeploy(context.Background(), DeployParameters{
+		Name:                   "test",
+		Namespace:              "test",
+		CatalogSecretVariables: []string{"PIN=1234\n5678"},
+		Deployable: Entity{
+			Commands: []model.DeployCommand{{Name: "print", Command: "print"}},
+		},
+	})
+
+	require.NoError(t, err)
+	assert.Contains(t, out.String(), "pin: ***")
+	assert.NotContains(t, out.String(), "1234")
+	assert.NotContains(t, out.String(), "5678")
+}
+
+func TestRunDeployDoesNotMaskTheLinesWithoutLettersOrDigitsOfCatalogSecretValues(t *testing.T) {
+	setFakeOktetoContext(t)
+	out := captureLogOutput(t)
+	r := newCatalogTestDeployRunner(linePrintingExecutor{lines: []string{"config: {}"}}, &fakeCmapHandler{})
+
+	err := r.RunDeploy(context.Background(), DeployParameters{
+		Name:                   "test",
+		Namespace:              "test",
+		CatalogSecretVariables: []string{"CONFIG={\npin\n}"},
+		Deployable: Entity{
+			Commands: []model.DeployCommand{{Name: "print", Command: "print"}},
+		},
+	})
+
+	require.NoError(t, err)
+	assert.Contains(t, out.String(), "config: {}")
+}
+
+func TestRunCommandsSectionDoesNotPersistCatalogSecretVariables(t *testing.T) {
+	setFakeOktetoContext(t)
+	exec := &fakeDestroyExecutor{}
+	cmapHandler := &fakeCmapHandler{}
+	r := DeployRunner{
+		Fs:               afero.NewMemMapFs(),
+		ConfigMapHandler: cmapHandler,
+		Executor:         exec,
+	}
+
+	err := r.runCommandsSection(context.Background(), DeployParameters{
+		Variables:              []string{"USER_VAR=value", "API_TOKEN=secret-value"},
+		CatalogSecretVariables: []string{"API_TOKEN=secret-value"},
+		Deployable:             Entity{Commands: []model.DeployCommand{{Name: "deploy", Command: "deploy"}}},
+	})
+
+	require.NoError(t, err)
+	assert.Contains(t, exec.envs[0], "API_TOKEN=secret-value")
+	assert.Equal(t, []string{"USER_VAR=value"}, cmapHandler.updatedEnvs)
 }

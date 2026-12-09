@@ -34,7 +34,7 @@ func Test_UrlToKubernetesContext(t *testing.T) {
 		in   string
 		want string
 	}{
-		{name: "is-url-with-protocol", in: "https://okteto_example.com", want: "okteto_example_com"},
+		{name: "is-url-with-protocol", in: "https://okteto.example.com", want: "okteto_example_com"},
 		{name: "is-k8scontext", in: "minikube", want: ""},
 	}
 
@@ -104,55 +104,6 @@ func Test_RemoveSchema(t *testing.T) {
 			if result != tt.want {
 				t.Fatalf("Expected %s but got %s", tt.want, result)
 			}
-		})
-	}
-}
-
-func Test_NormalizeClusterURL(t *testing.T) {
-	tests := []struct {
-		name string
-		url  string
-		want string
-	}{
-		{
-			name: "full https url",
-			url:  "https://okteto.example.com",
-			want: "https://okteto.example.com",
-		},
-		{
-			name: "trailing slash is removed",
-			url:  "https://okteto.example.com/",
-			want: "https://okteto.example.com",
-		},
-		{
-			name: "missing scheme is added",
-			url:  "okteto.example.com",
-			want: "https://okteto.example.com",
-		},
-		{
-			name: "missing scheme and trailing slash",
-			url:  "okteto.example.com/",
-			want: "https://okteto.example.com",
-		},
-		{
-			name: "http scheme is preserved",
-			url:  "http://okteto.example.com/",
-			want: "http://okteto.example.com",
-		},
-		{
-			name: "host case is preserved",
-			url:  "https://Okteto.Example.com",
-			want: "https://Okteto.Example.com",
-		},
-		{
-			name: "empty string",
-			url:  "",
-			want: "",
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			require.Equal(t, tt.want, NormalizeClusterURL(tt.url))
 		})
 	}
 }

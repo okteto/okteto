@@ -76,7 +76,7 @@ func TestTranslateHealthcheckCurlToHttp(t *testing.T) {
 		},
 		{
 			name:         "Readiness",
-			test:         []string{"curl https://0.0.0.0:8080/readiness"},
+			test:         []string{"curl http://0.0.0.0:8080/readiness"},
 			expectedTest: HealtcheckTest{},
 			expectedHTTP: HTTPHealtcheck{Path: "/readiness", Port: int32(8080)},
 		},
@@ -85,6 +85,12 @@ func TestTranslateHealthcheckCurlToHttp(t *testing.T) {
 			test:         []string{"curl http://0.0.0.0:4572/a/path/exists"},
 			expectedTest: HealtcheckTest{},
 			expectedHTTP: HTTPHealtcheck{Path: "/a/path/exists", Port: int32(4572)},
+		},
+		{
+			name:         "CurlBehindAShell",
+			test:         []string{"sh", "-c", "curl -f http://0.0.0.0:8080/health || exit 1"},
+			expectedTest: HealtcheckTest{},
+			expectedHTTP: HTTPHealtcheck{Path: "/health", Port: int32(8080)},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -95,8 +101,56 @@ func TestTranslateHealthcheckCurlToHttp(t *testing.T) {
 			if !reflect.DeepEqual(check.Test, tc.expectedTest) {
 				t.Fatalf("expected %v but got %v", tc.expectedTest, check.Test)
 			}
-			if !reflect.DeepEqual(check.Test, tc.expectedTest) {
+			if !reflect.DeepEqual(check.HTTP, &tc.expectedHTTP) {
 				t.Fatalf("expected %v but got %v", tc.expectedHTTP, check.HTTP)
+			}
+		})
+	}
+}
+
+func Test_translateHealtcheckCurlToHTTPKeepsHTTPSCheck(t *testing.T) {
+	test := HealtcheckTest{"curl", "-f", "https://localhost:8443/healthz"}
+	check := HealthCheck{Test: test}
+
+	translateHealtcheckCurlToHTTP(&check)
+
+	require.Nil(t, check.HTTP)
+	require.Equal(t, test, check.Test)
+}
+
+// A CMD-SHELL healthcheck that relies on shell syntax must keep its shell, otherwise the
+// operators are passed to the command as arguments and the probe can never pass (#5164).
+func Test_ShellHealthcheckInStack(t *testing.T) {
+	tests := []struct {
+		name     string
+		manifest []byte
+		expected HealtcheckTest
+	}{
+		{
+			name:     "or-else keeps its shell",
+			manifest: []byte("services:\n  db:\n    image: postgres:16-alpine\n    healthcheck:\n      test: [\"CMD-SHELL\", \"pg_isready -U postgres || exit 1\"]"),
+			expected: HealtcheckTest{"sh", "-c", "pg_isready -U postgres || exit 1"},
+		},
+		{
+			name:     "pipe keeps its shell",
+			manifest: []byte("services:\n  cache:\n    image: redis\n    healthcheck:\n      test: [\"CMD-SHELL\", \"redis-cli ping | grep PONG\"]"),
+			expected: HealtcheckTest{"sh", "-c", "redis-cli ping | grep PONG"},
+		},
+		{
+			name:     "command without shell syntax stays an exec form",
+			manifest: []byte("services:\n  web:\n    image: nginx\n    healthcheck:\n      test: [\"CMD-SHELL\", \"nginx -t\"]"),
+			expected: HealtcheckTest{"nginx", "-t"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, err := ReadStack(tt.manifest, true)
+			require.NoError(t, err)
+
+			for name, svc := range s.Services {
+				require.NotNil(t, svc.Healtcheck, name)
+				require.Equal(t, tt.expected, svc.Healtcheck.Test, name)
 			}
 		})
 	}
@@ -193,7 +247,7 @@ func Test_DeployResourcesUnmarshalling(t *testing.T) {
 			deployRaw: &DeployInfoRaw{Resources: ResourcesRaw{
 				Limits: DeployComposeResources{
 					Cpus:   Quantity{resource.MustParse("1")},
-					Memory: Quantity{resource.MustParse("1Gi")},
+					Memory: ComposeMemory{Quantity{resource.MustParse("1Gi")}},
 				},
 			},
 			},
@@ -224,11 +278,11 @@ func Test_DeployResourcesUnmarshalling(t *testing.T) {
 			deployRaw: &DeployInfoRaw{Resources: ResourcesRaw{
 				Limits: DeployComposeResources{
 					Cpus:   Quantity{resource.MustParse("1")},
-					Memory: Quantity{resource.MustParse("1Gi")},
+					Memory: ComposeMemory{Quantity{resource.MustParse("1Gi")}},
 				},
 				Reservations: DeployComposeResources{
 					Cpus:   Quantity{resource.MustParse("1")},
-					Memory: Quantity{resource.MustParse("2Gi")},
+					Memory: ComposeMemory{Quantity{resource.MustParse("2Gi")}},
 				},
 			},
 			},
@@ -245,15 +299,15 @@ func Test_DeployResourcesUnmarshalling(t *testing.T) {
 			},
 		},
 		{
-			name: "deprecated-volumes-not-set-if-they-already-set",
+			name: "deprecated-resources-not-set-if-already-set",
 			deployRaw: &DeployInfoRaw{Resources: ResourcesRaw{
 				Limits: DeployComposeResources{
 					Cpus:   Quantity{resource.MustParse("1")},
-					Memory: Quantity{resource.MustParse("1Gi")},
+					Memory: ComposeMemory{Quantity{resource.MustParse("1Gi")}},
 				},
 				Reservations: DeployComposeResources{
 					Cpus:   Quantity{resource.MustParse("1")},
-					Memory: Quantity{resource.MustParse("2Gi")},
+					Memory: ComposeMemory{Quantity{resource.MustParse("2Gi")}},
 				},
 			},
 			},
@@ -274,7 +328,7 @@ func Test_DeployResourcesUnmarshalling(t *testing.T) {
 			},
 		},
 		{
-			name:           "set-deprecated-volumes-if-they-already-set",
+			name:           "set-deprecated-resources-if-not-already-set",
 			deployRaw:      nil,
 			resources:      nil,
 			cpu_count:      Quantity{resource.MustParse("3")},
@@ -289,6 +343,92 @@ func Test_DeployResourcesUnmarshalling(t *testing.T) {
 				Requests: ServiceResources{
 					CPU:    Quantity{resource.MustParse("2")},
 					Memory: Quantity{resource.MustParse("1Gi")},
+				},
+			},
+		},
+		{
+			name:      "deploy-without-resources-keeps-service-resources",
+			deployRaw: &DeployInfoRaw{},
+			resources: &StackResources{
+				Limits: ServiceResources{
+					CPU:    Quantity{resource.MustParse("2")},
+					Memory: Quantity{resource.MustParse("1Gi")},
+				},
+				Requests: ServiceResources{
+					Storage: StorageResource{
+						Size:  Quantity{resource.MustParse("5Gi")},
+						Class: "fast",
+					},
+				},
+			},
+			expected: &StackResources{
+				Limits: ServiceResources{
+					CPU:    Quantity{resource.MustParse("2")},
+					Memory: Quantity{resource.MustParse("1Gi")},
+				},
+				Requests: ServiceResources{
+					Storage: StorageResource{
+						Size:  Quantity{resource.MustParse("5Gi")},
+						Class: "fast",
+					},
+				},
+			},
+		},
+		{
+			name: "deploy-resources-override-only-the-values-they-set",
+			deployRaw: &DeployInfoRaw{Resources: ResourcesRaw{
+				Limits: DeployComposeResources{
+					Cpus: Quantity{resource.MustParse("1")},
+				},
+			}},
+			resources: &StackResources{
+				Limits: ServiceResources{
+					CPU:    Quantity{resource.MustParse("2")},
+					Memory: Quantity{resource.MustParse("1Gi")},
+				},
+				Requests: ServiceResources{
+					Storage: StorageResource{
+						Size: Quantity{resource.MustParse("5Gi")},
+					},
+				},
+			},
+			expected: &StackResources{
+				Limits: ServiceResources{
+					CPU:    Quantity{resource.MustParse("1")},
+					Memory: Quantity{resource.MustParse("1Gi")},
+				},
+				Requests: ServiceResources{
+					Storage: StorageResource{
+						Size: Quantity{resource.MustParse("5Gi")},
+					},
+				},
+			},
+		},
+		{
+			name: "deploy-reservations-override-only-the-requests-they-set",
+			deployRaw: &DeployInfoRaw{Resources: ResourcesRaw{
+				Reservations: DeployComposeResources{
+					Cpus: Quantity{resource.MustParse("250m")},
+				},
+			}},
+			resources: &StackResources{
+				Requests: ServiceResources{
+					CPU:    Quantity{resource.MustParse("500m")},
+					Memory: Quantity{resource.MustParse("1Gi")},
+					Storage: StorageResource{
+						Size:  Quantity{resource.MustParse("5Gi")},
+						Class: "fast",
+					},
+				},
+			},
+			expected: &StackResources{
+				Requests: ServiceResources{
+					CPU:    Quantity{resource.MustParse("250m")},
+					Memory: Quantity{resource.MustParse("1Gi")},
+					Storage: StorageResource{
+						Size:  Quantity{resource.MustParse("5Gi")},
+						Class: "fast",
+					},
 				},
 			},
 		},
@@ -314,7 +454,7 @@ func Test_HealthcheckUnmarshalling(t *testing.T) {
 		{
 			name:          "healthcheck http through test with https",
 			manifest:      []byte("services:\n  app:\n    healthcheck:\n      interval: 10s\n      timeout: 10m\n      retries: 5\n      start_period: 30s\n      test: curl https://0.0.0.0:8080/readiness\n    image: okteto/vote:1"),
-			expected:      &HealthCheck{HTTP: &HTTPHealtcheck{Path: "/readiness", Port: 8080}, Interval: 10 * time.Second, Timeout: 10 * time.Minute, Retries: 5, StartPeriod: 30 * time.Second, Test: []string{}, Readiness: true},
+			expected:      &HealthCheck{Interval: 10 * time.Second, Timeout: 10 * time.Minute, Retries: 5, StartPeriod: 30 * time.Second, Test: []string{"curl", "https://0.0.0.0:8080/readiness"}, Readiness: true},
 			expectedError: false,
 		},
 		{
@@ -396,7 +536,7 @@ func Test_HealthcheckUnmarshalling(t *testing.T) {
 			expectedError: false,
 		},
 		{
-			name:          "healthcheck readiness=false unset",
+			name:          "healthcheck readiness=false liveness unset",
 			manifest:      []byte("services:\n  app:\n    healthcheck:\n      interval: 10s\n      x-okteto-readiness: false\n      timeout: 10m\n      retries: 5\n      start_period: 30s\n      test: curl --fail 0.0.0.0:8080\n    image: okteto/vote:1"),
 			expected:      nil,
 			expectedError: true,
@@ -543,7 +683,7 @@ func TestComposeBuildSectionUnmarshalling(t *testing.T) {
 			},
 		},
 		{
-			name:  "image direct",
+			name:  "context direct",
 			bytes: []byte(`nginx`),
 			expected: &composeBuildInfo{
 				Context: "nginx",
@@ -617,6 +757,24 @@ func Test_HealthcheckTestUnmarshalling(t *testing.T) {
 			name:            "CMDSHELL",
 			healthcheckTest: `["CMD-SHELL", "curl -f localhost:5000"]`,
 			expected:        []string{"curl", "-f", "localhost:5000"},
+			expectedError:   false,
+		},
+		{
+			name:            "CMDSHELL with shell syntax keeps its shell",
+			healthcheckTest: `["CMD-SHELL", "pg_isready -U postgres || exit 1"]`,
+			expected:        []string{"sh", "-c", "pg_isready -U postgres || exit 1"},
+			expectedError:   false,
+		},
+		{
+			name:            "CMDSHELL with a pipe keeps its shell",
+			healthcheckTest: `["CMD-SHELL", "redis-cli ping | grep PONG"]`,
+			expected:        []string{"sh", "-c", "redis-cli ping | grep PONG"},
+			expectedError:   false,
+		},
+		{
+			name:            "string form with shell syntax keeps its shell",
+			healthcheckTest: `pg_isready -U postgres || exit 1`,
+			expected:        []string{"sh", "-c", "pg_isready -U postgres || exit 1"},
 			expectedError:   false,
 		},
 		{
@@ -778,7 +936,7 @@ func Test_DurationUnmarshalling(t *testing.T) {
 			expected: 12,
 		},
 		{
-			name:     "string-no-units",
+			name:     "string-with-units",
 			duration: []byte("12s"),
 			expected: 12,
 		},
@@ -816,7 +974,7 @@ func Test_GroupNotSupportedFields(t *testing.T) {
 			expected: []string{"volumes", "networks", "service[app].cpus"},
 		},
 		{
-			name:     "string-no-units",
+			name:     "group-two-services",
 			input:    []string{"volumes", "networks", "service[app].cpus", "service[db].cpus"},
 			expected: []string{"volumes", "networks", "service[app, db].cpus"},
 		},
@@ -1031,7 +1189,7 @@ func Test_validateCommandArgs(t *testing.T) {
 						t.Fatalf("Expected %v but got %v", tt.Command, svc.Command)
 					}
 					if !reflect.DeepEqual(svc.Entrypoint, tt.Entrypoint) {
-						t.Fatalf("Expected %v but got %v", tt.Command, svc.Command)
+						t.Fatalf("Expected %v but got %v", tt.Entrypoint, svc.Entrypoint)
 					}
 				}
 			}
@@ -1224,7 +1382,7 @@ func Test_validateIngressCreationPorts(t *testing.T) {
 			ports:    []Port{{ContainerPort: 9213, Protocol: apiv1.ProtocolTCP}},
 		},
 		{
-			name:     "not-public-service",
+			name:     "not-public-service-with-range",
 			manifest: []byte("services:\n  app:\n    ports:\n    - 9213-9215\n    image: okteto/vote:1"),
 			isPublic: false,
 			ports: []Port{
@@ -1502,7 +1660,7 @@ func Test_UnmarshalRestart(t *testing.T) {
 			throwErr: false,
 		},
 		{
-			name:     "restart-always",
+			name:     "restart-on-failure",
 			manifest: []byte("services:\n  app:\n    image: okteto/vote:1\n    restart: on-failure"),
 			result:   apiv1.RestartPolicyOnFailure,
 			throwErr: false,
@@ -1514,7 +1672,7 @@ func Test_UnmarshalRestart(t *testing.T) {
 			throwErr: false,
 		},
 		{
-			name:     "restart-always",
+			name:     "restart-never",
 			manifest: []byte("services:\n  app:\n    image: okteto/vote:1\n    restart: never"),
 			result:   apiv1.RestartPolicyNever,
 			throwErr: false,
@@ -1542,7 +1700,7 @@ func Test_UnmarshalRestart(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			s, err := ReadStack(tt.manifest, false)
 			if tt.throwErr && err == nil {
-				t.Fatal("Not threw error")
+				t.Fatal("Error not thrown")
 			} else if err != nil && !tt.throwErr {
 				t.Fatalf("Threw error when no error needed: %s", err.Error())
 			}
@@ -1597,7 +1755,7 @@ func Test_UnmarshalSvcName(t *testing.T) {
 				t.Fatal("Service name not sanitized")
 			}
 			if tt.isSvcNameChange && len(s.Warnings.SanitizedServices) == 0 {
-				t.Fatal("Warning have not been recovered")
+				t.Fatal("Warnings have not been recovered")
 			}
 		})
 	}
@@ -1924,12 +2082,12 @@ func Test_validateEnvFiles(t *testing.T) {
 		EnvFiles env.Files
 	}{
 		{
-			name:     "sneak case single file",
+			name:     "snake case single file",
 			manifest: []byte("services:\n  app:\n    env_file: .testEnv\n    public: true\n    image: okteto/vote:1"),
 			EnvFiles: env.Files{".testEnv"},
 		},
 		{
-			name:     "sneak case list",
+			name:     "snake case list",
 			manifest: []byte("services:\n  app:\n    env_file:\n    - .testEnv\n    - .env2\n    image: okteto/vote:1"),
 			EnvFiles: env.Files{".testEnv", ".env2"},
 		},
@@ -1962,10 +2120,21 @@ func Test_validateEnvFiles(t *testing.T) {
 
 func Test_Environment(t *testing.T) {
 	tests := []struct {
-		name        string
-		manifest    []byte
-		environment env.Environment
+		name          string
+		manifest      []byte
+		environment   env.Environment
+		expectedError bool
 	}{
+		{
+			name:          "invalid scalar environment",
+			manifest:      []byte("services:\n  app:\n    image: okteto/vote:1\n    environment: FOO=bar"),
+			expectedError: true,
+		},
+		{
+			name:        "duplicate list entry",
+			manifest:    []byte("services:\n  app:\n    image: okteto/vote:1\n    environment:\n      - A=1\n      - A=2"),
+			environment: env.Environment{env.Var{Name: "A", Value: "2"}},
+		},
 		{
 			name:        "envs",
 			manifest:    []byte("services:\n  app:\n    environment:\n        env: production\n    image: okteto/vote:1"),
@@ -1998,9 +2167,11 @@ func Test_Environment(t *testing.T) {
 			t.Setenv("OKTETO_ENVTEST", "myvalue")
 
 			s, err := ReadStack(tt.manifest, false)
-			if err != nil {
-				t.Fatal(err)
+			if tt.expectedError {
+				require.Error(t, err)
+				return
 			}
+			require.NoError(t, err)
 			assert.Equal(t, tt.environment, s.Services["app"].Environment)
 			if len(s.Services["app"].Environment) != len(tt.environment) {
 				t.Fatalf("Bad unmarshal of envs")
@@ -2039,7 +2210,7 @@ func Test_MultipleEndpoints(t *testing.T) {
 			svcPublic: true,
 		},
 		{
-			name:     "two-port-that-should-not-be-skipped",
+			name:     "two-ports-that-should-not-be-skipped",
 			manifest: []byte("services:\n  app:\n    image: okteto/vote:1\n    ports:\n    - 8080:8080\n    - 80:8081"),
 			expectedStack: &Stack{
 				Services: map[string]*Service{
@@ -2178,7 +2349,7 @@ func Test_ExtensionUnmarshalling(t *testing.T) {
 			expectedError: false,
 		},
 		{
-			name:     "extension not anchor result in no error",
+			name:     "extension not anchor results in no error",
 			manifest: []byte("x-endpoints:\n  path: /\n  port: 8080\n  service: app\nservices:\n  app:\n    command: bash"),
 			expected: &Service{
 				Command: Command{
@@ -2253,7 +2424,7 @@ func Test_UnmarshalStackUser(t *testing.T) {
 				t.Fatalf("expected error unmarshaling %s not thrown", tt.name)
 			}
 			if !reflect.DeepEqual(result, tt.expected) {
-				t.Errorf("didn't unmarshal correctly healthcheck test. Actual %v, Expected %v", result, tt.expected)
+				t.Errorf("didn't unmarshal correctly stack user. Actual %v, Expected %v", result, tt.expected)
 			}
 		})
 	}
@@ -2612,6 +2783,22 @@ services:
 	}
 }
 
+func TestComposeRestartPolicyNotSupportedFields(t *testing.T) {
+	manifest := `services:
+  app:
+    image: okteto/vote:1
+    deploy:
+      restart_policy:
+        delay: 5s
+        window: 120s`
+	s, err := ReadStack([]byte(manifest), true)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{
+		"services[app].deploy.restart_policy.delay",
+		"services[app].deploy.restart_policy.window",
+	}, s.Warnings.NotSupportedFields)
+}
+
 func TestSecretsExtensionValidation(t *testing.T) {
 	invalidYAML := `
 secrets:
@@ -2662,7 +2849,7 @@ services:
 `,
 		},
 		{
-			name: "top-level secret with both file and environment returns error",
+			name: "top-level secret with unknown field returns error",
 			yaml: `
 secrets:
   npm_token:
@@ -3193,4 +3380,209 @@ services:
 	s, err := ReadStack([]byte(manifest), true)
 	require.NoError(t, err)
 	require.Equal(t, "okteto/vote:2", s.Services["api"].Image)
+}
+
+func Test_EndpointRulesFollowSanitizedServiceNames(t *testing.T) {
+	manifest := []byte(`services:
+  web_app:
+    image: nginx
+    ports:
+      - 8080:8080
+  api:
+    image: nginx
+    ports:
+      - 3000:3000
+endpoints:
+  main:
+    - path: /
+      service: web_app
+      port: 8080
+    - path: /api
+      service: api
+      port: 3000
+`)
+
+	s, err := ReadStack(manifest, true)
+	require.NoError(t, err)
+
+	require.Contains(t, s.Services, "web-app")
+	require.Len(t, s.Endpoints["main"].Rules, 2)
+	assert.Equal(t, "web-app", s.Endpoints["main"].Rules[0].Service)
+	assert.Equal(t, "api", s.Endpoints["main"].Rules[1].Service)
+}
+
+func Test_UnmarshalComposeMemoryUnits(t *testing.T) {
+	tests := []struct {
+		name     string
+		memory   string
+		expected int64
+	}{
+		{name: "megabytes-short", memory: "300m", expected: 300 * 1024 * 1024},
+		{name: "megabytes-long", memory: "512mb", expected: 512 * 1024 * 1024},
+		{name: "gigabytes-short", memory: "1g", expected: 1024 * 1024 * 1024},
+		{name: "gigabytes-long", memory: "1gb", expected: 1024 * 1024 * 1024},
+		{name: "kilobytes", memory: "512k", expected: 512 * 1024},
+		{name: "bytes", memory: "2048b", expected: 2048},
+		{name: "uppercase", memory: "1G", expected: 1024 * 1024 * 1024},
+		{name: "fractional", memory: "1.5g", expected: 1536 * 1024 * 1024},
+		{name: "kubernetes-units", memory: "512Mi", expected: 512 * 1024 * 1024},
+		{name: "plain-bytes", memory: "1048576", expected: 1048576},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			manifest := []byte("services:\n  app:\n    image: okteto/vote:1\n    mem_limit: " + tt.memory + "\n    mem_reservation: " + tt.memory + "\n")
+			s, err := ReadStack(manifest, true)
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, s.Services["app"].Resources.Limits.Memory.Value.Value())
+			assert.Equal(t, tt.expected, s.Services["app"].Resources.Requests.Memory.Value.Value())
+		})
+	}
+}
+
+func Test_UnmarshalComposeDeployResourcesMemoryUnits(t *testing.T) {
+	manifest := []byte("services:\n  app:\n    image: okteto/vote:1\n    deploy:\n      resources:\n        limits:\n          memory: 300m\n        reservations:\n          memory: 1gb\n")
+
+	s, err := ReadStack(manifest, true)
+
+	require.NoError(t, err)
+	assert.Equal(t, int64(300*1024*1024), s.Services["app"].Resources.Limits.Memory.Value.Value())
+	assert.Equal(t, int64(1024*1024*1024), s.Services["app"].Resources.Requests.Memory.Value.Value())
+}
+
+func Test_UnmarshalRestartOnFailureWithMaxRetries(t *testing.T) {
+	manifest := []byte("services:\n  app:\n    image: okteto/vote:1\n    restart: on-failure:3")
+
+	s, err := ReadStack(manifest, true)
+
+	require.NoError(t, err)
+	assert.Equal(t, apiv1.RestartPolicyOnFailure, s.Services["app"].RestartPolicy)
+	assert.Equal(t, int32(3), s.Services["app"].BackOffLimit)
+	assert.True(t, s.Services["app"].IsJob())
+}
+
+func Test_UnmarshalRestartIgnoredWhenDeployConditionIsSet(t *testing.T) {
+	for _, restart := range []string{"on-failure:3", "on-failure:abc"} {
+		manifest := []byte("services:\n  app:\n    image: okteto/vote:1\n    restart: \"" + restart + "\"\n    deploy:\n      restart_policy:\n        condition: on-failure")
+
+		s, err := ReadStack(manifest, true)
+
+		require.NoError(t, err, restart)
+		assert.Equal(t, apiv1.RestartPolicyOnFailure, s.Services["app"].RestartPolicy, restart)
+		assert.Equal(t, int32(0), s.Services["app"].BackOffLimit, restart)
+		assert.True(t, s.Services["app"].IsDeployment(), restart)
+	}
+}
+
+func Test_UnmarshalRestartDeployMaxAttemptsOverRestartRetries(t *testing.T) {
+	manifest := []byte("services:\n  app:\n    image: okteto/vote:1\n    restart: on-failure:3\n    deploy:\n      restart_policy:\n        max_attempts: 5")
+
+	s, err := ReadStack(manifest, true)
+
+	require.NoError(t, err)
+	assert.Equal(t, apiv1.RestartPolicyOnFailure, s.Services["app"].RestartPolicy)
+	assert.Equal(t, int32(5), s.Services["app"].BackOffLimit)
+}
+
+func Test_UnmarshalRestartOnFailureWithoutRetriesIsDeployment(t *testing.T) {
+	for _, restart := range []string{"on-failure", "on-failure:0"} {
+		manifest := []byte("services:\n  app:\n    image: okteto/vote:1\n    restart: \"" + restart + "\"")
+
+		s, err := ReadStack(manifest, true)
+
+		require.NoError(t, err, restart)
+		assert.Equal(t, apiv1.RestartPolicyOnFailure, s.Services["app"].RestartPolicy, restart)
+		assert.Equal(t, int32(0), s.Services["app"].BackOffLimit, restart)
+		assert.True(t, s.Services["app"].IsDeployment(), restart)
+	}
+}
+
+func Test_UnmarshalRestartOnFailureInvalidMaxRetries(t *testing.T) {
+	for _, restart := range []string{"on-failure:abc", "on-failure:-1", "on-failure:", "on-failure:2147483648"} {
+		manifest := []byte("services:\n  app:\n    image: okteto/vote:1\n    restart: \"" + restart + "\"")
+
+		_, err := ReadStack(manifest, true)
+
+		assert.ErrorContains(t, err, "invalid restart policy", restart)
+	}
+}
+
+func Test_DependsOnRequiredAndRestart(t *testing.T) {
+	manifest := `services:
+  app:
+    image: nginx
+    depends_on:
+      db:
+        condition: service_healthy
+        required: false
+        restart: true
+  db:
+    image: postgres
+    healthcheck:
+      test: ["CMD", "pg_isready"]
+`
+	notRequired := false
+
+	stack, err := ReadStack([]byte(manifest), true)
+
+	require.NoError(t, err)
+	require.NoError(t, stack.Services.ValidateDependsOn(stack.Services.getNames()))
+	assert.Equal(t, DependsOn{"db": {Condition: DependsOnServiceHealthy, Required: &notRequired, Restart: true}}, stack.Services["app"].DependsOn)
+}
+
+func Test_DependsOnUndefinedServiceFails(t *testing.T) {
+	for _, required := range []string{"true", "false"} {
+		manifest := []byte("services:\n  app:\n    image: nginx\n    depends_on:\n      cache:\n        condition: service_started\n        required: " + required)
+
+		stack, err := ReadStack(manifest, true)
+
+		require.NoError(t, err, required)
+		assert.ErrorIs(t, stack.Services.ValidateDependsOn(stack.Services.getNames()), errDependsOn, required)
+	}
+}
+
+func TestComposeEnvFileLongSyntax(t *testing.T) {
+	manifest := []byte(`services:
+  app:
+    image: nginx
+    env_file:
+      - .env.base
+      - path: .env.required
+      - path: .env.local
+        required: false
+`)
+	s, err := ReadStack(manifest, true)
+	require.NoError(t, err)
+
+	svc := s.Services["app"]
+	assert.Equal(t, env.Files{".env.base", ".env.required", ".env.local"}, svc.EnvFiles)
+	assert.Equal(t, map[string]bool{".env.local": true}, svc.optionalEnvFiles)
+}
+
+func TestComposeEnvFileLongSyntaxRequiresPath(t *testing.T) {
+	manifest := []byte(`services:
+  app:
+    image: nginx
+    env_file:
+      - required: false
+`)
+	_, err := ReadStack(manifest, true)
+	assert.ErrorContains(t, err, "env_file entry requires a path")
+}
+
+func TestLoadEnvFilesSkipsMissingOptionalFile(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "base.env")
+	require.NoError(t, os.WriteFile(base, []byte("A=1\n"), 0600))
+	missing := filepath.Join(dir, "missing.env")
+	svc := &Service{EnvFiles: env.Files{base, missing}, optionalEnvFiles: map[string]bool{missing: true}}
+
+	require.NoError(t, loadEnvFiles(svc, "app"))
+	assert.Equal(t, env.Environment{{Name: "A", Value: "1"}}, svc.Environment)
+}
+
+func TestLoadEnvFilesFailsOnMissingRequiredFile(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing.env")
+	svc := &Service{EnvFiles: env.Files{missing}}
+
+	assert.ErrorIs(t, loadEnvFiles(svc, "app"), os.ErrNotExist)
 }

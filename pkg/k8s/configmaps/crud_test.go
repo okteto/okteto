@@ -97,7 +97,9 @@ func TestWaitForStatus(t *testing.T) {
 		}
 	}()
 
-	err := configmaps.WaitForStatus(ctx, mockCfgName, ns, "fake-final-status", ticker, 5*time.Millisecond, clientset)
+	// WaitForStatus returns as soon as it sees the update, so a generous timeout costs nothing here.
+	// With a few milliseconds, a stalled runner (Windows CI) can hit the timeout before a tick sees the update.
+	err := configmaps.WaitForStatus(ctx, mockCfgName, ns, "fake-final-status", ticker, 5*time.Second, clientset)
 	assert.Nil(t, err)
 }
 
@@ -186,7 +188,7 @@ func TestList_Err(t *testing.T) {
 		return true, nil, mockErr
 	})
 
-	cfg, err := configmaps.List(ctx, "fake-cfg-name", "fake-ns", clientset)
+	cfg, err := configmaps.List(ctx, "fake-ns", "app=my-app", clientset)
 
 	assert.Nil(t, cfg)
 	assert.ErrorIs(t, err, mockErr)

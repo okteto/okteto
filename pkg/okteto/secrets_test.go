@@ -59,7 +59,7 @@ func TestGetContext(t *testing.T) {
 			},
 		},
 		{
-			name: "graphql response is an action",
+			name: "graphql response is a user context",
 			cfg: input{
 				client: &fakeGraphQLClient{
 					queryResult: &getContextQuery{
@@ -125,7 +125,7 @@ func TestGetContext(t *testing.T) {
 			},
 		},
 		{
-			name: "graphql response is an action empty globalNS",
+			name: "graphql response is a user context with empty globalNS",
 			cfg: input{
 				client: &fakeGraphQLClient{
 					queryResult: &getContextQuery{
@@ -324,7 +324,7 @@ func TestGetClusterMetadata(t *testing.T) {
 		expected expected
 	}{
 		{
-			name: "skips error if schema does not match and return default values",
+			name: "skips error if schema does not match and returns default values",
 			cfg: input{
 				client: &fakeGraphQLClient{
 					err: fmt.Errorf("Cannot query field \"metadata\" on type \"Query\""),
@@ -381,18 +381,32 @@ func TestGetClusterMetadata(t *testing.T) {
 								Name:  "divertCRDSEnabled",
 								Value: "true",
 							},
+							{
+								Name:  "gitCredentialsEndpoint",
+								Value: "https://okteto-internal-api.test.okteto.com:8443/internal/git/credentials",
+							},
+							{
+								Name:  "internalAPIIP",
+								Value: "10.20.30.40",
+							},
+							{
+								Name:  "internalAPIHostname",
+								Value: "okteto-internal-api.test.okteto.com",
+							},
 						},
 					},
 				},
 			},
 			expected: expected{
 				metadata: types.ClusterMetadata{
-					Certificate:         []byte("cert"),
-					ServerName:          "1.1.1.1",
-					PipelineRunnerImage: "installer-runner-image",
-					BuildKitInternalIP:  "10.10.10.10",
-					PublicDomain:        "test.okteto.com",
-					DivertCRDSEnabled:   true,
+					Certificate:            []byte("cert"),
+					ServerName:             "1.1.1.1",
+					PipelineRunnerImage:    "installer-runner-image",
+					BuildKitInternalIP:     "10.10.10.10",
+					PublicDomain:           "test.okteto.com",
+					DivertCRDSEnabled:      true,
+					GitCredentialsEndpoint: "https://okteto-internal-api.test.okteto.com:8443/internal/git/credentials",
+					InternalAPIIP:          "10.20.30.40",
 				},
 			},
 		},
@@ -832,6 +846,60 @@ func TestGetExecutionEnv(t *testing.T) {
 				assert.NoError(t, err)
 			}
 			assert.Equal(t, tc.expected.vars, result)
+		})
+	}
+}
+
+func TestGetExecutionFiles(t *testing.T) {
+	ctx := context.Background()
+
+	testCases := []struct {
+		name      string
+		client    *fakeGraphQLClient
+		expected  []types.ExecutionFile
+		expectErr bool
+	}{
+		{
+			name: "happy path",
+			client: &fakeGraphQLClient{
+				queryResult: &getExecutionFilesQuery{
+					ExecutionFiles: []executionFileQuery{
+						{EnvVar: "PLATFORM_TOKEN_FILE", Content: "jwt"},
+					},
+				},
+			},
+			expected: []types.ExecutionFile{
+				{EnvVar: "PLATFORM_TOKEN_FILE", Content: "jwt"},
+			},
+		},
+		{
+			name: "does not fail on incompatible schema",
+			client: &fakeGraphQLClient{
+				err: errors.New("Cannot query field \"executionFiles\" on type \"Query\""),
+			},
+			expected: []types.ExecutionFile{},
+		},
+		{
+			name: "fails on error",
+			client: &fakeGraphQLClient{
+				err: errors.New("this is my error"),
+			},
+			expected:  []types.ExecutionFile{},
+			expectErr: true,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			uc := &userClient{
+				client: tc.client,
+			}
+			result, err := uc.GetExecutionFiles(ctx)
+			if tc.expectErr {
+				assert.Error(t, err)
+			} else {
+				assert.NoError(t, err)
+			}
+			assert.Equal(t, tc.expected, result)
 		})
 	}
 }

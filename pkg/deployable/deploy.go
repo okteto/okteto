@@ -19,8 +19,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/okteto/okteto/cmd/utils/executor"
 	"github.com/okteto/okteto/pkg/constants"
@@ -72,8 +74,8 @@ type ExternalResourceInterface interface {
 	Deploy(ctx context.Context, name string, ns string, externalInfo *externalresource.ExternalResource) error
 }
 
-// DeployRunner is responsible for running the commands defined in a manifest, deploy the divert
-// information and deploy external resources.
+// DeployRunner is responsible for running the commands defined in a manifest, deploying the divert
+// information and deploying external resources.
 // This DeployRunner has the common functionality to deal with the mentioned resources when deploy is
 // run locally or remotely. As this runs also in the remote, it should NEVER build any kind of image
 // or execute some logic that might differ from local.
@@ -109,9 +111,15 @@ type DeployParameters struct {
 	ManifestPath string
 	Deployable   Entity
 	Variables    []string
+	// CatalogSecretVariables are the "key=value" secret variables of the
+	// catalog item. They are added only to the env of the commands, after the
+	// platform variables, and never persisted
+	CatalogSecretVariables []string
+	// platformVariables are the entries of Variables provided by the platform
+	platformVariables []string
 }
 
-// PortGetterFunc is a function that retrieves a free port the port for specified interface
+// PortGetterFunc is a function that retrieves a free port for the specified interface
 type PortGetterFunc func(string) (int, error)
 
 // newDeployExternalK8sControl creates a new instance of external resources controller
@@ -211,9 +219,9 @@ func (r *DeployRunner) RunDeploy(ctx context.Context, params DeployParameters) e
 	}
 
 	// Injecting the PROXY into the kubeconfig file
-	oktetoLog.Debugf("creating temporal kubeconfig file '%s'", r.TempKubeconfigFile)
+	oktetoLog.Debugf("creating temporary kubeconfig file '%s'", r.TempKubeconfigFile)
 	if err := r.Kubeconfig.Modify(r.Proxy.GetPort(), r.Proxy.GetToken(), r.TempKubeconfigFile); err != nil {
-		oktetoLog.Infof("could not create temporal kubeconfig %s", err)
+		oktetoLog.Infof("could not create temporary kubeconfig %s", err)
 		return err
 	}
 
@@ -239,8 +247,8 @@ func (r *DeployRunner) RunDeploy(ctx context.Context, params DeployParameters) e
 
 	defer r.CleanUp(ctx, nil)
 
-	// Token should be always masked from the logs
-	oktetoLog.AddMaskedWord(okteto.GetContext().Token)
+	// Tokens should be always masked from the logs
+	maskContextTokens()
 	keyValueVarParts := 2
 	for _, variable := range params.Variables {
 		varParts := strings.SplitN(variable, "=", keyValueVarParts)
@@ -253,7 +261,7 @@ func (r *DeployRunner) RunDeploy(ctx context.Context, params DeployParameters) e
 		params.Variables,
 		// Set KUBECONFIG environment variable as environment for the commands to be executed
 		fmt.Sprintf("%s=%s", constants.KubeConfigEnvVar, r.TempKubeconfigFile),
-		// Set OKTETO_WITHIN_DEPLOY_COMMAND_CONTEXT env variable, so all okteto commands ran inside this deploy
+		// Set OKTETO_WITHIN_DEPLOY_COMMAND_CONTEXT env variable, so all okteto commands run inside this deploy
 		// know they are running inside another okteto deploy
 		fmt.Sprintf("%s=true", constants.OktetoWithinDeployCommandContextEnvVar),
 		// Set OKTETO_SKIP_CONFIG_CREDENTIALS_UPDATE env variable, so all the Okteto commands executed within this command execution
@@ -261,7 +269,7 @@ func (r *DeployRunner) RunDeploy(ctx context.Context, params DeployParameters) e
 		fmt.Sprintf("%s=true", constants.OktetoSkipConfigCredentialsUpdate),
 		// Set OKTETO_DISABLE_SPINNER=true env variable, so all the Okteto commands disable spinner which leads to errors
 		fmt.Sprintf("%s=true", oktetoLog.OktetoDisableSpinnerEnvVar),
-		// Set OKTETO_NAMESPACE=namespace-name env variable, so all the commands runs on the same namespace
+		// Set OKTETO_NAMESPACE=namespace-name env variable, so all the commands run on the same namespace
 		fmt.Sprintf("%s=%s", model.OktetoNamespaceEnvVar, okteto.GetContext().Namespace),
 	)
 
@@ -270,15 +278,13 @@ func (r *DeployRunner) RunDeploy(ctx context.Context, params DeployParameters) e
 		// Set OKTETO_DOMAIN=okteto-subdomain env variable
 		fmt.Sprintf("%s=%s", model.OktetoDomainEnvVar, okteto.GetSubdomain()),
 	)
-	for k, v := range GetPlatformEnvironment(ctx) {
-		params.Variables = append(params.Variables, fmt.Sprintf("%s=%s", k, v))
-		// Always mask cloud credentials from execution environment
-		if strings.TrimSpace(v) != "" {
-			oktetoLog.AddMaskedWord(v)
-		}
-	}
+	platformVars, cleanupPlatformEnv := GetPlatformEnvironment(ctx)
+	defer cleanupPlatformEnv()
+	params.Variables = append(params.Variables, platformVars...)
+	params.platformVariables = platformVars
+	params.Variables = appendCatalogSecretVariables(params.Variables, params.CatalogSecretVariables)
 
-	// Setup helm version based on environment variable
+	// Set up helm version based on environment variable
 	if err := setupHelmVersion(); err != nil {
 		return err
 	}
@@ -337,7 +343,9 @@ func (r *DeployRunner) runCommandsSection(ctx context.Context, params DeployPara
 			oktetoLog.Infof("error adding phase to configmap: %s", err)
 		}
 	}
-	err = r.ConfigMapHandler.UpdateEnvsFromCommands(ctx, params.Name, params.Namespace, params.Variables)
+	// Platform and catalog secret variables are scoped to the commands of this execution
+	persistedVars := withoutVariables(params.Variables, slices.Concat(params.platformVariables, params.CatalogSecretVariables))
+	err = r.ConfigMapHandler.UpdateEnvsFromCommands(ctx, params.Name, params.Namespace, persistedVars)
 	if err != nil {
 		oktetoLog.SetStage(oktetoLog.UnexpectedErrorStage)
 		oktetoLog.AddToBuffer(oktetoLog.ErrorLevel, "error persisting OKTETO_ENV: %s", err.Error())
@@ -397,11 +405,11 @@ func (r *DeployRunner) deployExternals(ctx context.Context, params DeployParamet
 	return nil
 }
 
-// CleanUp cleans up the resources created by the runner to avoid to leave any temporal resource
+// CleanUp cleans up the resources created by the runner to avoid leaving any temporary resource
 func (r *DeployRunner) CleanUp(ctx context.Context, err error) {
-	oktetoLog.Debugf("removing temporal kubeconfig file '%s'", r.TempKubeconfigFile)
+	oktetoLog.Debugf("removing temporary kubeconfig file '%s'", r.TempKubeconfigFile)
 	if err := os.Remove(r.TempKubeconfigFile); err != nil {
-		oktetoLog.Infof("could not remove temporal kubeconfig file: %s", err)
+		oktetoLog.Infof("could not remove temporary kubeconfig file: %s", err)
 	}
 
 	oktetoLog.Debugf("stopping local server...")
@@ -415,7 +423,7 @@ func (r *DeployRunner) CleanUp(ctx context.Context, err error) {
 	oktetoLog.Debugf("executed clean up completely")
 }
 
-// createTempOktetoEnvFile creates a temporal file use to store the environment variables
+// createTempOktetoEnvFile creates a temporary file used to store the environment variables
 func createTempOktetoEnvFile(fs afero.Fs) (afero.File, func(), error) {
 	oktetoEnvFileDir, err := afero.TempDir(fs, "", "")
 	if err != nil {
@@ -428,27 +436,13 @@ func createTempOktetoEnvFile(fs afero.Fs) (afero.File, func(), error) {
 	}
 
 	os.Setenv(constants.OktetoEnvFile, oktetoEnvFile.Name())
-	oktetoLog.Debug(fmt.Sprintf("using %s as env file for deploy command", oktetoEnvFile.Name()))
+	oktetoLog.Debug(fmt.Sprintf("using %s as env file for custom commands", oktetoEnvFile.Name()))
 
 	return oktetoEnvFile, func() {
 		if err := fs.RemoveAll(filepath.Dir(oktetoEnvFile.Name())); err != nil {
 			oktetoLog.Infof("error removing okteto env file dir: %s", err)
 		}
 	}, nil
-}
-
-func GetPlatformEnvironment(ctx context.Context) map[string]string {
-	c, err := okteto.NewOktetoClient()
-	if err != nil {
-		return nil
-	}
-
-	env, err := c.User().GetExecutionEnv(ctx)
-	if err != nil {
-		oktetoLog.Debugf("failed to get platform environment: %s", err)
-		return map[string]string{}
-	}
-	return env
 }
 
 // setupHelmVersion configures the helm binary based on OKTETO_HELM_4_ENABLED environment variable.
@@ -469,4 +463,53 @@ func setupHelmVersion() error {
 	}
 
 	return nil
+}
+
+// withoutVariables returns the "key=value" vars without any variable named as
+// one of the vars in exclude, whatever its value
+func withoutVariables(vars, exclude []string) []string {
+	excluded := make(map[string]bool, len(exclude))
+	for _, v := range exclude {
+		name, _, _ := strings.Cut(v, "=")
+		excluded[name] = true
+	}
+	result := make([]string, 0, len(vars))
+	for _, v := range vars {
+		name, _, _ := strings.Cut(v, "=")
+		if !excluded[name] {
+			result = append(result, v)
+		}
+	}
+	return result
+}
+
+// appendCatalogSecretVariables masks the values of the catalog secret
+// variables, whatever their length, and appends them to vars. Masking has to
+// be enabled afterwards to apply to them
+func appendCatalogSecretVariables(vars, secretVars []string) []string {
+	for _, v := range secretVars {
+		_, value, _ := strings.Cut(v, "=")
+		maskCatalogSecretValue(value)
+	}
+	return append(vars, secretVars...)
+}
+
+// maskCatalogSecretValue masks value and, when it has several lines, each line with a letter or a digit, whatever
+// its length: the output of the commands is masked line by line, so the whole value never matches. Lines like "}"
+// stay unmasked, so they don't mask every brace of the output
+func maskCatalogSecretValue(value string) {
+	oktetoLog.AddMaskedSecret(value)
+	lines := strings.Split(strings.ReplaceAll(value, "\r\n", "\n"), "\n")
+	if len(lines) == 1 {
+		return
+	}
+	for _, line := range lines {
+		if strings.IndexFunc(line, isLetterOrDigit) != -1 {
+			oktetoLog.AddMaskedSecret(line)
+		}
+	}
+}
+
+func isLetterOrDigit(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r)
 }

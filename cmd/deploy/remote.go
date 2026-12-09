@@ -107,6 +107,7 @@ func (rd *remoteDeployer) Deploy(ctx context.Context, deployOptions *Options) er
 	if err != nil {
 		return err
 	}
+	commandsFlags = append(commandsFlags, deployOptions.catalogSecretVariablesToForward.RemoteRunFlags()...)
 
 	workdirCtrl := rd.workdirCtrl
 	if workdirCtrl == nil {
@@ -155,6 +156,8 @@ func (rd *remoteDeployer) Deploy(ctx context.Context, deployOptions *Options) er
 		IgnoreRules:                 rules,
 		UseOktetoDeployIgnoreFile:   true,
 		ContextAbsolutePathOverride: ctxPath,
+		Secrets:                     deployOptions.catalogSecretVariablesToForward.RemoteRunSecrets(),
+		GitCredentialsEndpoint:      deployOptions.GitCredentialsEndpoint,
 	}
 	for k, v := range deployable.GetGatewayEnvironment() {
 		runParams.OktetoCommandSpecificEnvVars[k] = v
@@ -180,22 +183,29 @@ func (rd *remoteDeployer) Deploy(ctx context.Context, deployOptions *Options) er
 	return nil
 }
 
+// GetCommandFlags returns the remote-run flags with the name and the variables, quoted for the shell
 func GetCommandFlags(name string, vars []string) ([]string, error) {
-	var commandFlags []string
-	commandFlags = append(commandFlags, fmt.Sprintf("--name %q", name))
-	if len(vars) > 0 {
-		var varsToAddForDeploy []string
-		variables, err := env.Parse(vars)
-		if err != nil {
-			return nil, err
-		}
-		for _, v := range variables {
-			varsToAddForDeploy = append(varsToAddForDeploy, fmt.Sprintf("--var %s=%q", v.Name, v.Value))
-		}
-		commandFlags = append(commandFlags, strings.Join(varsToAddForDeploy, " "))
+	varFlags, err := GetVarFlags(vars)
+	if err != nil {
+		return nil, err
 	}
+	return append([]string{remote.CommandFlag("name", name)}, varFlags...), nil
+}
 
-	return commandFlags, nil
+// GetVarFlags returns the remote-run flags with the variables, quoted for the shell
+func GetVarFlags(vars []string) ([]string, error) {
+	if len(vars) == 0 {
+		return nil, nil
+	}
+	variables, err := env.Parse(vars)
+	if err != nil {
+		return nil, err
+	}
+	var varFlags []string
+	for _, v := range variables {
+		varFlags = append(varFlags, remote.CommandFlag("var", v.Name+"="+v.Value))
+	}
+	return []string{strings.Join(varFlags, " ")}, nil
 }
 
 func (*remoteDeployer) CleanUp(_ context.Context, _ error) {

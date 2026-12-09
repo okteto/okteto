@@ -62,7 +62,7 @@ func (ob *OktetoBuilder) buildInParallel(ctx context.Context, runner *buildCmd.O
 		// Report it like a sequential build does: as the failure of the first service
 		first := svcs[0]
 		first.SetBuildDuration(0, 0, false)
-		first.Metadata().ErrorReason = err.Error()
+		first.Metadata().ErrorReason = imageBuildErrorReason(err)
 		return fmt.Errorf("error building service '%s': %w", first.Name(), err)
 	}
 	defer conn.Stop()

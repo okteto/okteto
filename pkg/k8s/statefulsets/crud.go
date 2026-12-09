@@ -39,10 +39,6 @@ type patchAnnotations struct {
 
 // Sandbox returns a default statefulset for a given dev
 func Sandbox(dev *model.Dev, namespace string) *appsv1.StatefulSet {
-	image := dev.Image
-	if image == "" {
-		image = model.DefaultImage
-	}
 	return &appsv1.StatefulSet{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        dev.Name,
@@ -74,7 +70,7 @@ func Sandbox(dev *model.Dev, namespace string) *appsv1.StatefulSet {
 					Containers: []apiv1.Container{
 						{
 							Name:            "dev",
-							Image:           image,
+							Image:           dev.Image,
 							ImagePullPolicy: apiv1.PullAlways,
 						},
 					},
@@ -113,7 +109,7 @@ func List(ctx context.Context, namespace, labels string, c kubernetes.Interface)
 	return sfsList.Items, nil
 }
 
-// Get returns a deployment object by name
+// Get returns a statefulset object by name
 func Get(ctx context.Context, name, namespace string, c kubernetes.Interface) (*appsv1.StatefulSet, error) {
 	return c.AppsV1().StatefulSets(namespace).Get(ctx, name, metav1.GetOptions{})
 }
@@ -154,7 +150,7 @@ func Destroy(ctx context.Context, name, namespace string, c kubernetes.Interface
 		if oktetoErrors.IsNotFound(err) {
 			return nil
 		}
-		return fmt.Errorf("error deleting kubernetes job: %w", err)
+		return fmt.Errorf("error deleting kubernetes statefulset: %w", err)
 	}
 	oktetoLog.Infof("statefulset '%s' deleted", name)
 	return nil

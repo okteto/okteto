@@ -274,7 +274,7 @@ func TestBuildInParallelReturnsTheConnectionError(t *testing.T) {
 	require.ErrorIs(t, err, assert.AnError)
 	require.ErrorContains(t, err, "error building service 'a'")
 	require.Equal(t, 1, starts)
-	require.Equal(t, assert.AnError.Error(), svcs[0].Metadata().ErrorReason)
+	require.Equal(t, buildErrorUnknown, svcs[0].Metadata().ErrorReason)
 	_, builtA := built.runners.Load("a")
 	require.False(t, builtA)
 }

@@ -184,7 +184,7 @@ func Test_getStructKeys(t *testing.T) {
 			expected: map[string][]string{
 				"build.Info":                        {"secrets", "context", "dockerfile", "target", "image", "cache_from", "args", "export_cache", "depends_on"},
 				"build.VolumeMounts":                {"local_path", "remote_path"},
-				"deps.Dependency":                   {"repository", "manifest", "branch", "variables", "timeout", "wait"},
+				"deps.Dependency":                   {"repository", "manifest", "branch", "variables", "timeout", "wait", "depends_on"},
 				"env.Var":                           {"name", "value"},
 				"externalresource.ExternalResource": {"icon", "notes", "endpoints"},
 				"forward.Forward":                   {"labels", "name", "localPort", "remotePort"},
@@ -221,7 +221,7 @@ func Test_getStructKeys(t *testing.T) {
 				"model.StorageResource":             {"size", "class"},
 				"model.Sync":                        {"folders", "rescanInterval", "compression", "verbose"},
 				"model.SyncFolder":                  {"localPath", "remotePath"},
-				"model.Test":                        {"image", "context", "commands", "depends_on", "caches", "artifacts", "hosts", "skipIfNoFileChanges"},
+				"model.Test":                        {"image", "context", "commands", "depends_on", "profiles", "caches", "artifacts", "hosts", "skipIfNoFileChanges"},
 				"model.TestCommand":                 {"name", "command"},
 				"model.Timeout":                     {"default", "resources"},
 				"model.VolumeSpec":                  {"labels", "annotations", "size", "class"},

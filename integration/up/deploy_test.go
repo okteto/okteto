@@ -136,7 +136,7 @@ func TestUpWithDeploy(t *testing.T) {
 
 	// During an active up session, doctor should collect at least these 5 core files:
 	// 1. okteto-summary.txt (always generated)
-	// 2. .stignore (from sync folders if exists)
+	// 2. .stignore (from sync folders if it exists)
 	// 3. okteto.log (app logs)
 	// 4. syncthing/local/syncthing.log (local sync logs)
 	// 5. pod.yaml (when up is running)
@@ -179,7 +179,7 @@ func TestUpWithDeploy(t *testing.T) {
 	require.FileExists(t, k8sLogsFilePath)
 	k8sLogs, err := os.ReadFile(k8sLogsFilePath)
 	require.NoError(t, err)
-	require.Contains(t, string(k8sLogs), fmt.Sprintf("running cmd: up --deploy=true --namespace=%s", testNamespace))
+	require.Contains(t, string(k8sLogs), "running cmd: up --deploy --namespace")
 	require.NoError(t, commands.RunOktetoDeleteNamespace(oktetoPath, namespaceOpts))
 }
 

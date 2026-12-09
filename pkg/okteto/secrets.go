@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	dockertypes "github.com/docker/cli/cli/config/types"
 	dockercredentials "github.com/docker/docker-credential-helpers/credentials"
@@ -65,6 +66,10 @@ type getRegistryCredentialsQuery struct {
 
 type getExecutionEnvQuery struct {
 	ExecutionEnv []variablesQuery `graphql:"executionEnv"`
+}
+
+type getExecutionFilesQuery struct {
+	ExecutionFiles []executionFileQuery `graphql:"executionFiles"`
 }
 
 type getKnownHostsConfigQuery struct {
@@ -111,6 +116,11 @@ type variablesQuery struct {
 	Value graphql.String
 }
 
+type executionFileQuery struct {
+	EnvVar  graphql.String `graphql:"envVar"`
+	Content graphql.String
+}
+
 type metadataQueryItem struct {
 	Name  graphql.String
 	Value graphql.String
@@ -128,6 +138,9 @@ type contextFileJSON struct {
 }
 
 const clusterInfoPathTemplate = "%s/clusterinfo"
+
+// clusterInfoTimeout bounds the cluster info request, so an endpoint that doesn't answer never holds a command back
+const clusterInfoTimeout = 3 * time.Second
 
 // GetContext returns the user context from Okteto API
 func (c *userClient) GetContext(ctx context.Context, ns string) (*types.UserContext, error) {
@@ -289,6 +302,10 @@ func (c *userClient) GetClusterMetadata(ctx context.Context, ns string) (types.C
 			metadata.SSHAgentHostname = string(v.Value)
 		case "sshAgentPort":
 			metadata.SSHAgentPort = string(v.Value)
+		case "gitCredentialsEndpoint":
+			metadata.GitCredentialsEndpoint = string(v.Value)
+		case "internalAPIIP":
+			metadata.InternalAPIIP = string(v.Value)
 		case "cliMinVersion":
 			metadata.CliMinVersion = string(v.Value)
 		case "cliClusterVersion":
@@ -320,6 +337,9 @@ func (c *userClient) GetClusterInfo(ctx context.Context) (*types.ClusterInfo, er
 	if err != nil {
 		return nil, err
 	}
+
+	ctx, cancel := context.WithTimeout(ctx, clusterInfoTimeout)
+	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {
@@ -394,6 +414,28 @@ func (c *userClient) GetExecutionEnv(ctx context.Context) (map[string]string, er
 
 	for _, envVar := range queryStruct.ExecutionEnv {
 		result[string(envVar.Name)] = string(envVar.Value)
+	}
+	return result, nil
+}
+
+// GetExecutionFiles returns the files to be written before running the deploy,
+// destroy and test commands. Older backends without the query return no files.
+func (c *userClient) GetExecutionFiles(ctx context.Context) ([]types.ExecutionFile, error) {
+	var queryStruct getExecutionFilesQuery
+	err := query(ctx, &queryStruct, nil, c.client)
+	if err != nil {
+		if strings.Contains(err.Error(), "Cannot query field \"executionFiles\" on type \"Query\"") {
+			return []types.ExecutionFile{}, nil
+		}
+		return []types.ExecutionFile{}, err
+	}
+
+	result := make([]types.ExecutionFile, 0, len(queryStruct.ExecutionFiles))
+	for _, f := range queryStruct.ExecutionFiles {
+		result = append(result, types.ExecutionFile{
+			EnvVar:  string(f.EnvVar),
+			Content: string(f.Content),
+		})
 	}
 	return result, nil
 }

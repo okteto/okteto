@@ -23,12 +23,18 @@ import (
 
 // FakeUserClient is used to mock the userClient interface
 type FakeUserClient struct {
-	errGetPlatformVariables error
-	userCtx                 *types.UserContext
-	platformVariables       []env.Var
-	err                     []error
-	ClusterMetadata         types.ClusterMetadata
-	ClusterInfo             *types.ClusterInfo
+	errGetPlatformVariables   error
+	ExecutionEnv              map[string]string
+	ExecutionFiles            []types.ExecutionFile
+	ErrExecutionEnv           error
+	ErrExecutionFiles         error
+	userCtx                   *types.UserContext
+	platformVariables         []env.Var
+	err                       []error
+	ClusterMetadata           types.ClusterMetadata
+	ClusterInfo               *types.ClusterInfo
+	CatalogSecretVariables    types.CatalogSecretVariables
+	ErrCatalogSecretVariables error
 }
 
 func NewFakeUsersClient(user *types.User, err ...error) *FakeUserClient {
@@ -80,10 +86,30 @@ func (*FakeUserClient) GetRegistryCredentials(_ context.Context, _ string) (dock
 	return dockertypes.AuthConfig{}, nil
 }
 
-func (*FakeUserClient) GetExecutionEnv(_ context.Context) (map[string]string, error) {
-	return map[string]string{}, nil
+func (c *FakeUserClient) GetExecutionEnv(_ context.Context) (map[string]string, error) {
+	if c.ErrExecutionEnv != nil {
+		return map[string]string{}, c.ErrExecutionEnv
+	}
+	if c.ExecutionEnv == nil {
+		return map[string]string{}, nil
+	}
+	return c.ExecutionEnv, nil
+}
+
+func (c *FakeUserClient) GetExecutionFiles(_ context.Context) ([]types.ExecutionFile, error) {
+	if c.ErrExecutionFiles != nil {
+		return []types.ExecutionFile{}, c.ErrExecutionFiles
+	}
+	return c.ExecutionFiles, nil
 }
 
 func (*FakeUserClient) GetKnownHostsConfig(_ context.Context) (types.KnownHostsConfig, error) {
 	return types.KnownHostsConfig{}, nil
+}
+
+func (c *FakeUserClient) GetCatalogSecretVariables(_ context.Context, _, _ string) (types.CatalogSecretVariables, error) {
+	if c.ErrCatalogSecretVariables != nil {
+		return types.CatalogSecretVariables{}, c.ErrCatalogSecretVariables
+	}
+	return c.CatalogSecretVariables, nil
 }

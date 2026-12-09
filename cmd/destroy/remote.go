@@ -118,7 +118,7 @@ func (rd *remoteDestroyCommand) Destroy(ctx context.Context, opts *Options) erro
 
 	cwd, err := workdirCtrl.Get()
 	if err != nil {
-		return fmt.Errorf("failed to resolve working directory for remote deploy: %w", err)
+		return fmt.Errorf("failed to resolve working directory for remote destroy: %w", err)
 	}
 
 	ctxPath := cwd
@@ -150,6 +150,8 @@ func (rd *remoteDestroyCommand) Destroy(ctx context.Context, opts *Options) erro
 		IgnoreRules:                 rules,
 		UseOktetoDeployIgnoreFile:   true,
 		ContextAbsolutePathOverride: ctxPath,
+		Secrets:                     opts.catalogSecretVariablesToForward.RemoteRunSecrets(),
+		GitCredentialsEndpoint:      opts.GitCredentialsEndpoint,
 	}
 	for k, v := range deployable.GetGatewayEnvironment() {
 		runParams.OktetoCommandSpecificEnvVars[k] = v
@@ -158,16 +160,16 @@ func (rd *remoteDestroyCommand) Destroy(ctx context.Context, opts *Options) erro
 	// we need to call Run() method using a remote builder. This Builder will have
 	// the same behavior as the V1 builder but with a different output taking into
 	// account that we must not confuse the user with build messages since this logic is
-	// executed in the deploy command.
+	// executed in the destroy command.
 	if err := rd.runner.Run(ctx, &runParams); err != nil {
 		var cmdErr buildkit.CommandErr
 		if errors.As(err, &cmdErr) {
 			oktetoLog.SetStage(cmdErr.Stage)
 			return oktetoErrors.UserError{
-				E: fmt.Errorf("error during development environment deployment: %w", cmdErr.Err),
+				E: fmt.Errorf("error during destroy of the development environment: %w", cmdErr.Err),
 			}
 		}
-		oktetoLog.SetStage("remote deploy")
+		oktetoLog.SetStage("remote destroy")
 		var userErr oktetoErrors.UserError
 		if errors.As(err, &userErr) {
 			return userErr
@@ -182,9 +184,10 @@ func (rd *remoteDestroyCommand) Destroy(ctx context.Context, opts *Options) erro
 	return nil
 }
 
+// getCommandFlags returns the remote-run flags for the destroy, with the values quoted for the shell
 func getCommandFlags(opts *Options) ([]string, error) {
 	commandFlags := []string{
-		fmt.Sprintf("--name \"%s\"", opts.Name),
+		remote.CommandFlag("name", opts.Name),
 	}
 
 	if opts.ForceDestroy {
@@ -198,10 +201,12 @@ func getCommandFlags(opts *Options) ([]string, error) {
 			return nil, err
 		}
 		for _, v := range variables {
-			varsToAddForDeploy = append(varsToAddForDeploy, fmt.Sprintf("--var %s=%q", v.Name, v.Value))
+			varsToAddForDeploy = append(varsToAddForDeploy, remote.CommandFlag("var", v.Name+"="+v.Value))
 		}
 		commandFlags = append(commandFlags, strings.Join(varsToAddForDeploy, " "))
 	}
+
+	commandFlags = append(commandFlags, opts.catalogSecretVariablesToForward.RemoteRunFlags()...)
 
 	return commandFlags, nil
 }

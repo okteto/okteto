@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/signal"
 	"path"
+	"strings"
 	"time"
 
 	buildv2 "github.com/okteto/okteto/cmd/build/v2"
@@ -62,9 +63,20 @@ type Options struct {
 	K8sContext       string
 	Name             string
 	Variables        []string
-	Timeout          time.Duration
-	Deploy           bool
-	NoCache          bool
+	// Commands are the values of the --command flag, which replace the commands of the selected test container
+	Commands []string
+	// Profiles are the values of the --profile flag, which enable the test containers that have any of them
+	Profiles []string
+	Timeout  time.Duration
+	Deploy   bool
+	NoCache  bool
+	// override is the command override resolved from the '--' arguments or the --command flag
+	override commandOverride
+	// GitCredentialsEndpoint is the URL the Git credential helper gets the credentials from that Okteto sets on its
+	// installer. It is read from the env before any variable is loaded
+	GitCredentialsEndpoint string
+	// enabledProfiles are the profiles resolved from the --profile flag or the OKTETO_PROFILES environment variable
+	enabledProfiles []string
 }
 
 type builder interface {
@@ -80,33 +92,61 @@ type insightsTracker interface {
 func Test(ctx context.Context, ioCtrl *io.Controller, k8sLogger *io.K8sLogger, at *analytics.Tracker, insights insightsTracker) *cobra.Command {
 	options := &Options{}
 	cmd := &cobra.Command{
-		Use:   "test [testName...]",
-		Short: "Run tests using Remote Execution",
-		RunE: func(cmd *cobra.Command, servicesToTest []string) error {
+		Use:                   "test [testName...] [flags] [-- COMMAND [args...]]",
+		DisableFlagsInUseLine: true,
+		Short:                 "Run tests using Remote Execution",
+		Example: `# Run the test containers without profiles defined in the Okteto Manifest
+okteto test
+
+# Run the test containers without profiles and the ones with the 'pre-commit' profile
+okteto test --profile pre-commit
+
+# Run the 'unit' test container replacing its commands with a single one
+okteto test unit -- go test ./pkg/api -run TestLogin
+
+# Run the 'unit' test container replacing its commands with several ones, run in order
+okteto test unit --command "go mod download" --command "go test ./pkg/api -run TestLogin"`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			options.GitCredentialsEndpoint = remote.GitCredentialsEndpointFromEnv()
 
 			if err := validator.CheckReservedVariablesNameOption(options.Variables); err != nil {
 				return err
 			}
 
+			// The profiles are checked before connecting to the cluster with the environment of the process.
+			// They are resolved again once the context loads the .env file and the Okteto Variables
+			profiles, err := resolveProfiles(options.Profiles, os.Getenv(constants.OktetoProfilesEnvVar))
+			if err != nil {
+				return err
+			}
+
+			// The profiles are checked before the override, so using both reports the conflict
+			// instead of the missing test container name required by the override
+			overrideRequested := cmd.ArgsLenAtDash() >= 0 || len(options.Commands) > 0
+			if err := profiles.checkCommandOverride(overrideRequested); err != nil {
+				return err
+			}
+
+			testContainers, override, err := parseTestArgs(args, cmd.ArgsLenAtDash(), options.Commands)
+			if err != nil {
+				return err
+			}
+			if err := profiles.checkTestNames(testContainers); err != nil {
+				return err
+			}
+			options.override = override
+
 			stop := make(chan os.Signal, 1)
 			signal.Notify(stop, os.Interrupt)
 			exit := make(chan error, 1)
-
-			// Filter out empty strings, as 'okteto test ""' passes an empty string as argument, provoking a failure
-			testContainers := make([]string, 0)
-			for _, svc := range servicesToTest {
-				if svc == "" {
-					continue
-				}
-
-				testContainers = append(testContainers, svc)
-			}
 
 			go func() {
 				startTime := time.Now()
 				metadata, err := doRun(ctx, testContainers, options, ioCtrl, k8sLogger, &ProxyTracker{at}, insights, at)
 				metadata.Err = err
 				metadata.Duration = time.Since(startTime)
+				metadata.CommandOverride = override.isSet()
+				metadata.ProfileSelected = len(options.enabledProfiles) > 0
 				at.TrackTest(metadata)
 				exit <- err
 			}()
@@ -116,6 +156,7 @@ func Test(ctx context.Context, ioCtrl *io.Controller, k8sLogger *io.K8sLogger, a
 				oktetoLog.Spinner("Shutting down...")
 				oktetoLog.StartSpinner()
 				defer oktetoLog.StopSpinner()
+				deployable.CleanUpPlatformFiles()
 				return oktetoErrors.ErrIntSig
 			case err := <-exit:
 				return err
@@ -128,6 +169,8 @@ func Test(ctx context.Context, ioCtrl *io.Controller, k8sLogger *io.K8sLogger, a
 	cmd.Flags().StringVarP(&options.Namespace, "namespace", "n", "", "overwrite the current Okteto Namespace")
 	cmd.Flags().StringVarP(&options.K8sContext, "context", "c", "", "overwrite the current Okteto Context")
 	cmd.Flags().StringArrayVarP(&options.Variables, "var", "v", []string{}, "set a variable to be injected in the test commands (can be set more than once)")
+	cmd.Flags().StringArrayVar(&options.Commands, "command", []string{}, "replace the commands of the test container, which must be the only one named (can be set more than once, run in order)")
+	cmd.Flags().StringArrayVar(&options.Profiles, "profile", []string{}, "enable a profile to run its test containers along with the ones without profiles (can be set more than once). The OKTETO_PROFILES environment variable overrides it")
 	cmd.Flags().DurationVarP(&options.Timeout, "timeout", "t", getDefaultTimeout(), "the duration to wait for the Test Container to run. Any value should contain a corresponding time unit e.g. 1s, 2m, 3h")
 	cmd.Flags().StringVar(&options.Name, "name", "", "the name of the Development Environment")
 	cmd.Flags().BoolVar(&options.Deploy, "deploy", false, "Force execution of the commands in the 'deploy' section")
@@ -152,6 +195,11 @@ func doRun(ctx context.Context, servicesToTest []string, options *Options, ioCtr
 		return analytics.TestMetadata{}, oktetoErrors.ErrContextIsNotOktetoCluster
 	}
 
+	// The context loads the .env file and the Okteto Variables into the environment, so they can set OKTETO_PROFILES
+	if err := resolveEnabledProfiles(servicesToTest, options, ioCtrl); err != nil {
+		return analytics.TestMetadata{}, err
+	}
+
 	create, err := utils.ShouldCreateNamespace(ctx, okteto.GetContext().Namespace)
 	if err != nil {
 		return analytics.TestMetadata{}, err
@@ -167,7 +215,7 @@ func doRun(ctx context.Context, servicesToTest []string, options *Options, ioCtr
 	}
 
 	if options.ManifestPath != "" {
-		// if path is absolute, its transformed to rel from root
+		// if path is absolute, it's transformed to rel from root
 		initialCWD, err := os.Getwd()
 		if err != nil {
 			return analytics.TestMetadata{}, fmt.Errorf("failed to get the current working directory: %w", err)
@@ -212,10 +260,17 @@ func doRun(ctx context.Context, servicesToTest []string, options *Options, ioCtr
 
 	if err := manifest.Test.Validate(); err != nil {
 		if errors.Is(err, model.ErrNoTestsDefined) {
-			oktetoLog.Information("There are no tests configured in your Okteto Manifest. For more information, check the documentation: https://okteto.com/docs/core/okteto-manifest/#test")
+			oktetoLog.Information("There are no tests configured in your Okteto Manifest. For more information, check the documentation: https://www.okteto.com/docs/reference/okteto-manifest/#test")
 			return analytics.TestMetadata{}, nil
 		}
 
+		return analytics.TestMetadata{}, err
+	}
+
+	// The test containers to run are shown when they are selected by profile, as some of them may not run
+	showSelection := len(servicesToTest) == 0 && len(definedProfiles(manifest.Test)) > 0
+	servicesToTest, err = selectTests(manifest.Test, servicesToTest, options.enabledProfiles)
+	if err != nil {
 		return analytics.TestMetadata{}, err
 	}
 
@@ -253,6 +308,9 @@ func doRun(ctx context.Context, servicesToTest []string, options *Options, ioCtr
 	}
 
 	testServices := tree.Ordered()
+	if showSelection {
+		ioCtrl.Out().Infof("Test containers to run: %s", strings.Join(testServices, ", "))
+	}
 
 	wasBuilt, err := doBuild(ctx, manifest, testServices, builder, ioCtrl)
 	if err != nil {
@@ -260,7 +318,7 @@ func doRun(ctx context.Context, servicesToTest []string, options *Options, ioCtr
 	}
 
 	if options.Deploy && manifest.Deploy == nil {
-		oktetoLog.Warning("Nothing to deploy. The 'deploy' section of your Okteto Manifest is empty. For more information, check the docs: https://okteto.com/docs/core/okteto-manifest/#deploy")
+		oktetoLog.Warning("Nothing to deploy. The 'deploy' section of your Okteto Manifest is empty. For more information, check the docs: https://www.okteto.com/docs/reference/okteto-manifest/#deploy")
 	} else if options.Deploy && manifest.Deploy != nil {
 		c := deployCMD.Command{
 			GetManifest: func(path string, fs afero.Fs) (*model.Manifest, error) {
@@ -284,7 +342,7 @@ func doRun(ctx context.Context, servicesToTest []string, options *Options, ioCtr
 				return divert.New(d, name, namespace, c, ioCtrl)
 			},
 		}
-		// runInRemote is not set at init, its left default to false and calculated by deployCMD.ShouldRunInRemote
+		// runInRemote is not set at init, it's left default to false and calculated by deployCMD.ShouldRunInRemote
 		opts := &deployCMD.Options{
 			Manifest:         manifest,
 			ManifestPathFlag: options.ManifestPathFlag,
@@ -337,11 +395,13 @@ func doRun(ctx context.Context, servicesToTest []string, options *Options, ioCtr
 	}(testAnalytics)
 
 	for _, name := range testServices {
-		test := manifest.Test[name]
+		overridden := options.override.appliesTo(name)
+		test := options.override.resolveTest(name, manifest.Test[name])
 
 		ctxCwd := path.Clean(path.Join(cwd, test.Context))
 
-		commandFlags, err := deployCMD.GetCommandFlags(name, options.Variables)
+		// the test name reaches remote-run in the RUN line, through TestName
+		commandFlags, err := deployCMD.GetVarFlags(options.Variables)
 		if err != nil {
 			return metadata, err
 		}
@@ -396,6 +456,7 @@ func doRun(ctx context.Context, servicesToTest []string, options *Options, ioCtr
 			IgnoreRules:                 testIgnoreRules,
 			Artifacts:                   test.Artifacts,
 			Hosts:                       test.Hosts,
+			GitCredentialsEndpoint:      options.GitCredentialsEndpoint,
 		}
 		for k, v := range deployable.GetGatewayEnvironment() {
 			params.OktetoCommandSpecificEnvVars[k] = v
@@ -404,7 +465,14 @@ func doRun(ctx context.Context, servicesToTest []string, options *Options, ioCtr
 			params.CacheInvalidationKey = "const"
 		}
 
-		ioCtrl.Out().Infof("Executing test container '%s'", name)
+		if overridden {
+			ioCtrl.Out().Infof("Executing test container '%s' with overridden commands", name)
+			for _, command := range test.Commands {
+				ioCtrl.Logger().Debugf("Overridden command for test container '%s': %s", name, command.Command)
+			}
+		} else {
+			ioCtrl.Out().Infof("Executing test container '%s'", name)
+		}
 		testMetadata := analytics.SingleTestMetadata{
 			DevenvName: manifest.Name,
 			TestName:   name,
@@ -415,9 +483,13 @@ func doRun(ctx context.Context, servicesToTest []string, options *Options, ioCtr
 		err = runner.Run(ctx, params)
 		testMetadata.Duration = time.Since(testStartTime)
 		testMetadata.Success = err == nil
-		testAnalytics = append(testAnalytics, &testMetadata)
+		// A run with overridden commands is not a run of the test container defined in the
+		// manifest, so it is not published to Insights to keep the test metrics accurate
+		if !overridden {
+			testAnalytics = append(testAnalytics, &testMetadata)
+		}
 		if err != nil {
-			// If it is a commandErr, it means that there were an error on the tests itself, so we should return that error directly
+			// If it is a commandErr, it means that there was an error in the tests themselves, so we should return that error directly
 			var cmdErr buildkit.CommandErr
 			if errors.As(err, &cmdErr) {
 				return metadata, err
@@ -441,6 +513,30 @@ func doRun(ctx context.Context, servicesToTest []string, options *Options, ioCtr
 	}
 	metadata.Success = true
 	return metadata, nil
+}
+
+// resolveEnabledProfiles sets the enabled profiles from the --profile flag or the OKTETO_PROFILES environment
+// variable, checking that they are not combined with test container names or a command override
+func resolveEnabledProfiles(names []string, options *Options, ioCtrl *io.Controller) error {
+	profiles, err := resolveProfiles(options.Profiles, os.Getenv(constants.OktetoProfilesEnvVar))
+	if err != nil {
+		return err
+	}
+	if err := profiles.checkCommandOverride(options.override.isSet()); err != nil {
+		return err
+	}
+	if err := profiles.checkTestNames(names); err != nil {
+		return err
+	}
+
+	if profiles.fromEnv() {
+		ioCtrl.Out().Infof("Using the profiles from %s: %s", constants.OktetoProfilesEnvVar, strings.Join(profiles.profiles, ", "))
+		if len(options.Profiles) > 0 {
+			ioCtrl.Out().Warning("%s overrides the values of '--profile'", constants.OktetoProfilesEnvVar)
+		}
+	}
+	options.enabledProfiles = profiles.profiles
+	return nil
 }
 
 func doBuild(ctx context.Context, manifest *model.Manifest, svcs []string, builder builder, ioCtrl *io.Controller) (bool, error) {

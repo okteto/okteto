@@ -20,12 +20,13 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/go-git/go-git/v6"
-	"github.com/go-git/go-git/v6/config"
+	"github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/config"
 	"github.com/okteto/okteto/pkg/build"
 	"github.com/okteto/okteto/pkg/constants"
 	"github.com/okteto/okteto/pkg/env"
 	oktetoLog "github.com/okteto/okteto/pkg/log"
+	"github.com/okteto/okteto/pkg/model/forward"
 	"github.com/okteto/okteto/pkg/model/utils"
 	"github.com/spf13/afero"
 	"github.com/stretchr/testify/assert"
@@ -193,7 +194,7 @@ services:
 	}
 	memory = s.Services["db"].Resources.Requests.Memory.Value
 	if memory.Cmp(resource.MustParse("128Mi")) != 0 {
-		t.Errorf("'vote.resources.memory' was not parsed: %+v", s)
+		t.Errorf("'db.resources.memory' was not parsed: %+v", s)
 	}
 	assert.Equal(t, manifest, s.Manifest)
 }
@@ -221,7 +222,7 @@ services:
       memory: 258Mi
       storage: 1Gi
     labels:
-      - traeffick.routes=Path("/")
+      - traefik.routes=Path("/")
   db:
     image: postgres:9.4
     resources:
@@ -306,7 +307,7 @@ services:
 		t.Errorf("'vote.resources.storage' was not parsed: %+v", s)
 	}
 	for key, value := range s.Services["vote"].Annotations {
-		if key == "traeffick.routes" && value == `Path("/")` {
+		if key == "traefik.routes" && value == `Path("/")` {
 			continue
 		}
 		t.Errorf("'vote.annotations' was not parsed correctly: %+v", s.Services["vote"].Annotations)
@@ -355,9 +356,45 @@ services:
 	}
 	memory = s.Services["db"].Resources.Requests.Memory.Value
 	if memory.Cmp(resource.MustParse("128Mi")) != 0 {
-		t.Errorf("'vote.resources.memory' was not parsed: %+v", s)
+		t.Errorf("'db.resources.memory' was not parsed: %+v", s)
 	}
 	assert.Equal(t, string(manifest), string(s.Manifest))
+}
+
+func Test_ReadStackComposeInterpolatedTypes(t *testing.T) {
+	t.Setenv("REPLICAS", "3")
+	t.Setenv("PUBLIC", "true")
+	t.Setenv("SCALE", "2")
+	t.Setenv("VERSION", "1.10")
+	t.Setenv("ZIP", "0123")
+	t.Setenv("ANSWER", "yes")
+	manifest := []byte(`services:
+  app:
+    image: okteto/vote:1
+    public: ${PUBLIC}
+    deploy:
+      replicas: ${REPLICAS}
+    environment:
+      VERSION: ${VERSION}
+      ZIP: ${ZIP}
+      ANSWER: ${ANSWER}
+      QUOTED: "${REPLICAS}"
+  worker:
+    image: okteto/vote:1
+    scale: ${SCALE}`)
+	s, err := ReadStack(manifest, true)
+	require.NoError(t, err)
+
+	app := s.Services["app"]
+	assert.Equal(t, int32(3), app.Replicas)
+	assert.True(t, app.Public)
+	assert.Equal(t, env.Environment{
+		{Name: "ANSWER", Value: "yes"},
+		{Name: "QUOTED", Value: "3"},
+		{Name: "VERSION", Value: "1.10"},
+		{Name: "ZIP", Value: "0123"},
+	}, app.Environment)
+	assert.Equal(t, int32(2), s.Services["worker"].Replicas)
 }
 
 func TestStack_validate(t *testing.T) {
@@ -456,7 +493,7 @@ func TestStack_validate(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if err := tt.stack.Validate(); err == nil {
-				t.Errorf("Stack.validate() not failed for test '%s'", tt.name)
+				t.Errorf("Stack.validate() did not fail for test '%s'", tt.name)
 			}
 		})
 	}
@@ -478,7 +515,7 @@ func Test_validateStackName(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			if err := validateStackName(tt.stackName); (err != nil) != tt.wantErr {
-				t.Errorf("Stack.validate() error = %v, wantErr %v", err, tt.wantErr)
+				t.Errorf("validateStackName() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
 	}
@@ -820,6 +857,43 @@ func TestStack_Merge(t *testing.T) {
 	}
 }
 
+func TestStack_MergeKeepsBaseVolumesAndEndpoints(t *testing.T) {
+	base := &Stack{
+		Volumes: map[string]*VolumeSpec{
+			"db-data":    {Size: Quantity{Value: resource.MustParse("1Gi")}},
+			"cache-data": {Size: Quantity{Value: resource.MustParse("1Gi")}},
+		},
+		Endpoints: EndpointSpec{
+			"api": {Rules: []EndpointRule{{Path: "/api", Service: "api", Port: 8080}}},
+		},
+		Services: map[string]*Service{},
+	}
+	override := &Stack{
+		Volumes: map[string]*VolumeSpec{
+			"cache-data": {Size: Quantity{Value: resource.MustParse("5Gi")}},
+			"logs":       {Size: Quantity{Value: resource.MustParse("2Gi")}},
+		},
+		Endpoints: EndpointSpec{
+			"web": {Rules: []EndpointRule{{Path: "/", Service: "web", Port: 80}}},
+		},
+		Services: map[string]*Service{},
+	}
+
+	result := base.Merge(override)
+
+	expectedVolumes := map[string]*VolumeSpec{
+		"db-data":    {Size: Quantity{Value: resource.MustParse("1Gi")}},
+		"cache-data": {Size: Quantity{Value: resource.MustParse("5Gi")}},
+		"logs":       {Size: Quantity{Value: resource.MustParse("2Gi")}},
+	}
+	expectedEndpoints := EndpointSpec{
+		"api": {Rules: []EndpointRule{{Path: "/api", Service: "api", Port: 8080}}},
+		"web": {Rules: []EndpointRule{{Path: "/", Service: "web", Port: 80}}},
+	}
+	assert.Equal(t, expectedVolumes, result.Volumes)
+	assert.Equal(t, expectedEndpoints, result.Endpoints)
+}
+
 func TestStack_MergeIdentityToken(t *testing.T) {
 	overrideExpiration := IdentityTokenExpiration(3600)
 	tests := []struct {
@@ -1072,7 +1146,7 @@ func TestStack_ResourcesIsDefault(t *testing.T) {
 			expected: false,
 		},
 		{
-			name: "resources limits not zero",
+			name: "resources requests not zero",
 			resources: &StackResources{
 				Requests: ServiceResources{
 					CPU: Quantity{resource.MustParse("1")},
@@ -1133,7 +1207,7 @@ func TestStack_ExpandEnvsAtFileLevel(t *testing.T) {
 			},
 		},
 		{
-			name: "override testEnv image",
+			name: "override env image",
 			manifest: []byte(`services:
   app:
     image: ${IMAGE:-alpine}`),
@@ -1151,7 +1225,7 @@ func TestStack_ExpandEnvsAtFileLevel(t *testing.T) {
 			},
 		},
 		{
-			name: "expand image with default",
+			name: "expand image and ports",
 			manifest: []byte(`services:
   app:
     image: ${IMAGE:-alpine}
@@ -1179,7 +1253,7 @@ func TestStack_ExpandEnvsAtFileLevel(t *testing.T) {
 			},
 		},
 		{
-			name: "expand image with default",
+			name: "expand image and environment",
 			manifest: []byte(`services:
   app:
     image: ${IMAGE:-alpine}
@@ -1310,7 +1384,7 @@ func Test_validateDependsOn(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			s, err := ReadStack(tt.manifest, false)
 			if err != nil {
-				t.Fatal("Wrong stack readiness")
+				t.Fatal("Could not read stack")
 			}
 			s.Name = "test"
 			err = s.Validate()
@@ -1350,12 +1424,12 @@ func Test_getStackName(t *testing.T) {
 			expected:        "stack2",
 		},
 		{
-			testName: "name and actualName and stackPath are empty - name testEnv var not empty",
+			testName: "name and actualName and stackPath are empty - name env var not empty",
 			nameEnv:  "stack3",
 			expected: "stack3",
 		},
 		{
-			testName:  "name and actualName are empty - name testEnv var and stackPath not empty",
+			testName:  "name and actualName are empty - name env var and stackPath not empty",
 			nameEnv:   "stack3",
 			stackPath: "path/to/stack4/compose.yaml",
 			expected:  "stack3",
@@ -1397,7 +1471,7 @@ func Test_getStackName(t *testing.T) {
 				t.Fatalf("expected %s, got %s", tt.expected, res)
 			}
 			if resEnv != tt.expected {
-				t.Fatalf("expected testEnv OKTETO_NAME %s, got %s", tt.expected, resEnv)
+				t.Fatalf("expected env OKTETO_NAME %s, got %s", tt.expected, resEnv)
 			}
 		})
 
@@ -1431,19 +1505,19 @@ func Test_getStackNameWithinRepository(t *testing.T) {
 func Test_translateEnvVars(t *testing.T) {
 	tmpFile, err := os.CreateTemp("", ".env")
 	if err != nil {
-		t.Fatalf("failed to create dynamic testEnv file: %s", err.Error())
+		t.Fatalf("failed to create dynamic env file: %s", err.Error())
 	}
 	if err := os.WriteFile(tmpFile.Name(), []byte(testEnv), 0600); err != nil {
-		t.Fatalf("failed to write testEnv file: %s", err.Error())
+		t.Fatalf("failed to write env file: %s", err.Error())
 	}
 	defer os.RemoveAll(tmpFile.Name())
 
 	tmpFile2, err := os.CreateTemp("", ".env")
 	if err != nil {
-		t.Fatalf("failed to create dynamic testEnv file: %s", err.Error())
+		t.Fatalf("failed to create dynamic env file: %s", err.Error())
 	}
 	if err := os.WriteFile(tmpFile2.Name(), []byte(envOverride), 0600); err != nil {
-		t.Fatalf("failed to write testEnv file: %s", err.Error())
+		t.Fatalf("failed to write env file: %s", err.Error())
 	}
 	defer os.RemoveAll(tmpFile2.Name())
 
@@ -1754,4 +1828,19 @@ func Test_warnAboutComposeFileName(t *testing.T) {
 	warnAboutComposeFileName("stack.yml")
 	assert.Equal(t, writer.String(), " !  Okteto Stack syntax is deprecated.\n    Please consider migrating to Docker Compose syntax: https://community.okteto.com/t/important-update-migrating-from-okteto-stacks-to-docker-compose/1262\n")
 	writer.Reset()
+}
+
+func TestService_ToDevPortForwards(t *testing.T) {
+	// compose "ports: [8080:80, 9090]": 8080 is the host port, 80 and 9090 are container ports
+	svc := &Service{
+		Ports: []Port{
+			{HostPort: 8080, ContainerPort: 80},
+			{ContainerPort: 9090},
+		},
+	}
+
+	dev, err := svc.ToDev("api")
+
+	require.NoError(t, err)
+	require.Equal(t, []forward.Forward{{Local: 8080, Remote: 80}}, dev.Forward)
 }

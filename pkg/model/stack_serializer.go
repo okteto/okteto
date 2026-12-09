@@ -19,6 +19,9 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -30,7 +33,6 @@ import (
 	"github.com/okteto/okteto/pkg/env"
 	oktetoErrors "github.com/okteto/okteto/pkg/errors"
 	"github.com/okteto/okteto/pkg/filesystem"
-	"github.com/okteto/okteto/pkg/model/forward"
 	apiv1 "k8s.io/api/core/v1"
 	resource "k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -147,10 +149,10 @@ type ServiceRaw struct {
 	Deploy                   *DeployInfoRaw         `yaml:"deploy,omitempty"`
 	MemswapLimit             *WarningType           `yaml:"memswap_limit,omitempty"`
 	OomKillDisable           *WarningType           `yaml:"oom_kill_disable,omitempty"`
-	MemReservation           Quantity               `yaml:"mem_reservation,omitempty"`
+	MemReservation           ComposeMemory          `yaml:"mem_reservation,omitempty"`
 	CpuCount                 Quantity               `yaml:"cpu_count,omitempty"`
 	Cpus                     Quantity               `yaml:"cpus,omitempty"`
-	MemLimit                 Quantity               `yaml:"mem_limit,omitempty"`
+	MemLimit                 ComposeMemory          `yaml:"mem_limit,omitempty"`
 	Restart                  string                 `yaml:"restart,omitempty"`
 	Image                    string                 `yaml:"image,omitempty"`
 	Workdir                  string                 `yaml:"workdir,omitempty"`
@@ -159,16 +161,45 @@ type ServiceRaw struct {
 	Volumes                  []build.VolumeMounts   `yaml:"volumes,omitempty"`
 	CapAddSneakCase          []apiv1.Capability     `yaml:"cap_add,omitempty"`
 	EnvFiles                 env.Files              `yaml:"envFile,omitempty"`
-	EnvFilesSneakCase        env.Files              `yaml:"env_file,omitempty"`
+	EnvFilesSneakCase        composeEnvFiles        `yaml:"env_file,omitempty"`
 	Args                     ArgsStack              `yaml:"args,omitempty"`
 	Entrypoint               CommandStack           `yaml:"entrypoint,omitempty"`
-	Environment              env.Environment        `yaml:"environment,omitempty"`
+	Environment              stackEnvironment       `yaml:"environment,omitempty"`
 	Expose                   []PortRaw              `yaml:"expose,omitempty"`
 	Ports                    []PortRaw              `yaml:"ports,omitempty"`
 	CapDrop                  []apiv1.Capability     `yaml:"capDrop,omitempty"`
 	CapDropSneakCase         []apiv1.Capability     `yaml:"cap_drop,omitempty"`
 	CapAdd                   []apiv1.Capability     `yaml:"capAdd,omitempty"`
 	Public                   bool                   `yaml:"public,omitempty"`
+}
+
+// stackEnvironment decodes values already expanded by ExpandStackEnvs.
+// The shared env.Environment decoder also expands values, which would consume
+// escaped dollars and interpolate variable contents a second time.
+type stackEnvironment []env.Var
+
+func (e *stackEnvironment) UnmarshalYAML(unmarshal func(interface{}) error) error {
+	values := make(map[string]string)
+	var list []string
+	if err := unmarshal(&list); err == nil {
+		for _, entry := range list {
+			parts := strings.SplitN(entry, "=", 2)
+			value := os.Getenv(parts[0])
+			if len(parts) == 2 {
+				value = parts[1]
+			}
+			values[parts[0]] = value
+		}
+	} else if err := unmarshal(&values); err != nil {
+		return err
+	}
+	result := make(stackEnvironment, 0, len(values))
+	for name, value := range values {
+		result = append(result, env.Var{Name: name, Value: value})
+	}
+	sort.SliceStable(result, func(i, j int) bool { return result[i].Name < result[j].Name })
+	*e = result
+	return nil
 }
 
 // serviceAccountExtension is the compose service extension that sets the pod ServiceAccount
@@ -225,7 +256,7 @@ type DeployComposeResources struct {
 	Devices    *WarningType           `json:"devices,omitempty" yaml:"devices,omitempty"`
 	Extensions map[string]interface{} `yaml:",inline" json:"-"`
 	Cpus       Quantity               `json:"cpus,omitempty" yaml:"cpus,omitempty"`
-	Memory     Quantity               `json:"memory,omitempty" yaml:"memory,omitempty"`
+	Memory     ComposeMemory          `json:"memory,omitempty" yaml:"memory,omitempty"`
 }
 
 type VolumeTopLevel struct {
@@ -345,6 +376,16 @@ func (s *Stack) UnmarshalYAML(unmarshal func(interface{}) error) error {
 		}
 	}
 
+	// Endpoint rules reference services by their original name, so point them
+	// to the sanitized name too or the endpoint never matches its service.
+	for _, endpoint := range s.Endpoints {
+		for i, rule := range endpoint.Rules {
+			if newName, ok := sanitizedServicesNames[rule.Service]; ok {
+				endpoint.Rules[i].Service = newName
+			}
+		}
+	}
+
 	s.Warnings.NotSupportedFields = getNotSupportedFields(&stackRaw)
 	s.Warnings.SanitizedServices = sanitizedServicesNames
 	s.Warnings.VolumeMountWarnings = make([]string, 0)
@@ -416,7 +457,7 @@ func (serviceRaw *ServiceRaw) toService(svcName string, stack *Stack, topLevelSe
 	svc := &Service{}
 	var err error
 
-	svc.Resources = unmarshalDeployResources(serviceRaw.Deploy, serviceRaw.Resources, serviceRaw.CpuCount, serviceRaw.Cpus, serviceRaw.MemLimit, serviceRaw.MemReservation)
+	svc.Resources = unmarshalDeployResources(serviceRaw.Deploy, serviceRaw.Resources, serviceRaw.CpuCount, serviceRaw.Cpus, serviceRaw.MemLimit.Quantity, serviceRaw.MemReservation.Quantity)
 
 	svc.Replicas = unmarshalDeployReplicas(serviceRaw.Deploy, serviceRaw.Scale, serviceRaw.Replicas)
 
@@ -502,8 +543,9 @@ func (serviceRaw *ServiceRaw) toService(svcName string, stack *Stack, topLevelSe
 	}
 
 	svc.EnvFiles = serviceRaw.EnvFiles
-	if len(serviceRaw.EnvFilesSneakCase) > 0 {
-		svc.EnvFiles = serviceRaw.EnvFilesSneakCase
+	if len(serviceRaw.EnvFilesSneakCase.files) > 0 {
+		svc.EnvFiles = serviceRaw.EnvFilesSneakCase.files
+		svc.optionalEnvFiles = serviceRaw.EnvFilesSneakCase.optional
 	}
 
 	svc.Environment = env.Environment{}
@@ -557,12 +599,16 @@ func (serviceRaw *ServiceRaw) toService(svcName string, stack *Stack, topLevelSe
 
 	svc.User = serviceRaw.User
 
-	svc.RestartPolicy, err = getRestartPolicy(svcName, serviceRaw.Deploy, serviceRaw.Restart)
+	var restartRetries int32
+	svc.RestartPolicy, restartRetries, err = getRestartPolicy(svcName, serviceRaw.Deploy, serviceRaw.Restart)
 	if err != nil {
 		return nil, err
 	}
 	if serviceRaw.Deploy != nil && serviceRaw.Deploy.RestartPolicy != nil {
 		svc.BackOffLimit = serviceRaw.Deploy.RestartPolicy.MaxAttempts
+	}
+	if svc.BackOffLimit == 0 {
+		svc.BackOffLimit = restartRetries
 	}
 
 	// Extract endpoint_mode from deploy section
@@ -642,11 +688,20 @@ func validateHealthcheck(healthcheck *HealthCheck) error {
 	return nil
 }
 
+// withoutShellPrefix returns the command a shell healthcheck wraps, so the translation below
+// still recognises `curl … || exit 1` written for `sh -c`.
+func withoutShellPrefix(test HealtcheckTest) HealtcheckTest {
+	if len(test) == len(shellTestPrefix)+1 && slices.Equal(test[:len(shellTestPrefix)], shellTestPrefix) {
+		return test[len(shellTestPrefix):]
+	}
+	return test
+}
+
 func translateHealtcheckCurlToHTTP(healthcheck *HealthCheck) {
 	// Join and then split the strings by space to ensure that
 	// each element in the string slice is a contiguous string with
 	// no spaces.
-	s := strings.Join(healthcheck.Test, " ")
+	s := strings.Join(withoutShellPrefix(healthcheck.Test), " ")
 	testStrings := strings.Split(s, " ")
 
 	minTestStrings := 2
@@ -660,6 +715,7 @@ func translateHealtcheckCurlToHTTP(healthcheck *HealthCheck) {
 	}
 
 	var checkURL *url.URL
+	isHTTPS := false
 	for _, possibleURL := range testStrings[1:] {
 		if possibleURL == "-f" || possibleURL == "--fail" {
 			continue
@@ -674,12 +730,16 @@ func translateHealtcheckCurlToHTTP(healthcheck *HealthCheck) {
 				u = nil
 				continue
 			}
+		} else {
+			isHTTPS = strings.EqualFold(u.Scheme, "https")
 		}
 		checkURL = u
 		break
 	}
 
-	if checkURL == nil {
+	// The HTTP probe has no scheme, so it would send plain HTTP to an HTTPS
+	// endpoint. Keep the curl command instead.
+	if checkURL == nil || isHTTPS {
 		return
 	}
 
@@ -706,7 +766,7 @@ func translateHealtcheckCurlToHTTP(healthcheck *HealthCheck) {
 func getSvcPorts(public bool, rawPorts, rawExpose []PortRaw) (bool, []Port, error) {
 	rawPorts = expandRangePorts(rawPorts)
 
-	// If public is set at this point it means that it comes from an okteto stacks and it's true
+	// If public is set at this point it means that it comes from an okteto stack and it's true
 	if public {
 		rawPorts = translateOktetoStacksPortsIntoComposeSyntax(rawPorts)
 	}
@@ -886,7 +946,7 @@ func (sc *StackSecurityContext) UnmarshalYAML(unmarshal func(interface{}) error)
 			securityContextLength := 2
 			parts := strings.Split(rawSecurityContext, ":")
 			if len(parts) != securityContextLength {
-				return fmt.Errorf("securityContext '%s' is malformed. Only 'dddd:dddd' is supported", rawSecurityContext)
+				return fmt.Errorf("user '%s' is malformed. Only 'dddd:dddd' is supported", rawSecurityContext)
 			}
 			runAsUser, err := strconv.ParseInt(parts[0], 10, 64)
 			if err != nil {
@@ -1043,7 +1103,7 @@ func getPortWithMapping(p *PortRaw, portString string) error {
 	localToContainer := strings.Split(portString, ":")
 	maxLength := 3
 	if len(localToContainer) > maxLength {
-		return fmt.Errorf(forward.MalformedPortForward, portString)
+		return fmt.Errorf("cannot convert '%s' to a port: must be of the form 'hostPort:containerPort'", portString)
 	}
 
 	containerPortString := localToContainer[len(localToContainer)-1]
@@ -1090,7 +1150,7 @@ func IsSkippablePort(port int32) bool {
 		1433: "SQL Server", 1434: "SQL Server", 7210: "MaxDB", 7473: "Neo4j", 7474: "Neo4j", 8529: "ArangoDB",
 		7000: "Cassandra", 7001: "Cassandra", 9042: "Cassandra", 8086: "InfluxDB", 9200: "Elasticsearch", 9300: "Elasticsearch",
 		5984: "CouchDB", 27017: "MongoDB", 27018: "MongoDB", 27019: "MongoDB", 28017: "MongoDB", 6379: "Redis",
-		8087: "Riak", 8098: "Riak", 828015: "Rethink", 29015: "Rethink", 28015: "Rethink", 7574: "Solr", 8983: "Solr",
+		8087: "Riak", 8098: "Riak", 29015: "Rethink", 28015: "Rethink", 7574: "Solr", 8983: "Solr",
 		2345: "Golang debugger", 5858: "Node debugger", 9229: "Node debugger", 5005: "Java debugger", 1234: "Ruby debugger",
 		4444: "Python pdb", 5678: "Python debugpy"}
 	if _, ok := skippablePorts[port]; ok {
@@ -1104,23 +1164,33 @@ func (p *Port) MarshalYAML() (interface{}, error) {
 	return Port{ContainerPort: p.ContainerPort, Protocol: p.Protocol}, nil
 }
 
-func getRestartPolicy(svcName string, deployInfo *DeployInfoRaw, restartPolicy string) (apiv1.RestartPolicy, error) {
+// getRestartPolicy returns the restart policy and, for the compose
+// `restart: on-failure[:max-retries]` form, the retry count (0 when none is
+// given). deploy.restart_policy.condition wins over restart when set.
+func getRestartPolicy(svcName string, deployInfo *DeployInfoRaw, restartPolicy string) (apiv1.RestartPolicy, int32, error) {
 	var restart string
 	if deployInfo != nil && deployInfo.RestartPolicy != nil {
 		restart = deployInfo.RestartPolicy.Condition
 	}
 	if restart == "" {
+		if policy, retries, found := strings.Cut(restartPolicy, ":"); found && policy == "on-failure" {
+			maxRetries, err := strconv.ParseInt(retries, 10, 32)
+			if err != nil || maxRetries < 0 {
+				return apiv1.RestartPolicyAlways, 0, fmt.Errorf("cannot create container for service %s: invalid restart policy '%s'", svcName, restartPolicy)
+			}
+			return apiv1.RestartPolicyOnFailure, int32(maxRetries), nil
+		}
 		restart = restartPolicy
 	}
 	switch restart {
 	case "none", "never", "no":
-		return apiv1.RestartPolicyNever, nil
+		return apiv1.RestartPolicyNever, 0, nil
 	case "always", "", "unless-stopped", "any":
-		return apiv1.RestartPolicyAlways, nil
+		return apiv1.RestartPolicyAlways, 0, nil
 	case "on-failure":
-		return apiv1.RestartPolicyOnFailure, nil
+		return apiv1.RestartPolicyOnFailure, 0, nil
 	default:
-		return apiv1.RestartPolicyAlways, fmt.Errorf("cannot create container for service %s: invalid restart policy '%s'", svcName, restart)
+		return apiv1.RestartPolicyAlways, 0, fmt.Errorf("cannot create container for service %s: invalid restart policy '%s'", svcName, restart)
 	}
 }
 func unmarshalDeployResources(deployInfo *DeployInfoRaw, resources *StackResources, cpuCount, cpus, memLimit, memReservation Quantity) *StackResources {
@@ -1128,8 +1198,8 @@ func unmarshalDeployResources(deployInfo *DeployInfoRaw, resources *StackResourc
 		resources = &StackResources{}
 	}
 	if deployInfo != nil {
-		resources.Limits = deployInfo.Resources.Limits.toServiceResources()
-		resources.Requests = deployInfo.Resources.Reservations.toServiceResources()
+		deployInfo.Resources.Limits.applyTo(&resources.Limits)
+		deployInfo.Resources.Reservations.applyTo(&resources.Requests)
 	}
 
 	if resources.Limits.CPU.Value.IsZero() && !cpuCount.Value.IsZero() {
@@ -1151,6 +1221,46 @@ func unmarshalDeployResources(deployInfo *DeployInfoRaw, resources *StackResourc
 	return resources
 }
 
+// ComposeMemory is a compose memory value. Compose uses its own byte units
+// ("300m" is 300 MiB, "1g" / "1gb" is 1 GiB), which Kubernetes reads
+// differently ("300m" is 0.3 bytes) or rejects, so those are converted here.
+// Other values, like "512Mi" or a plain byte count, are parsed as before.
+type ComposeMemory struct {
+	Quantity
+}
+
+var composeBytesRegex = regexp.MustCompile(`(?i)^([0-9]+(?:\.[0-9]+)?)\s*(b|k|kb|m|mb|g|gb)$`)
+
+// UnmarshalYAML Implements the Unmarshaler interface of the yaml pkg.
+func (m *ComposeMemory) UnmarshalYAML(unmarshal func(interface{}) error) error {
+	var raw string
+	if err := unmarshal(&raw); err == nil {
+		if bytes, ok := parseComposeBytes(raw); ok {
+			m.Value = *resource.NewQuantity(bytes, resource.BinarySI)
+			return nil
+		}
+	}
+	return m.Quantity.UnmarshalYAML(unmarshal)
+}
+
+func parseComposeBytes(value string) (int64, bool) {
+	match := composeBytesRegex.FindStringSubmatch(strings.TrimSpace(value))
+	if match == nil {
+		return 0, false
+	}
+	number, err := strconv.ParseFloat(match[1], 64)
+	if err != nil {
+		return 0, false
+	}
+	multiplier := map[string]float64{
+		"b": 1,
+		"k": 1 << 10, "kb": 1 << 10,
+		"m": 1 << 20, "mb": 1 << 20,
+		"g": 1 << 30, "gb": 1 << 30,
+	}[strings.ToLower(match[2])]
+	return int64(number * multiplier), true
+}
+
 func unmarshalDeployReplicas(deployInfo *DeployInfoRaw, scale, replicas *int32) int32 {
 	if replicas != nil {
 		return *replicas
@@ -1164,15 +1274,15 @@ func unmarshalDeployReplicas(deployInfo *DeployInfoRaw, scale, replicas *int32) 
 	return DefaultReplicasNumber
 }
 
-func (r DeployComposeResources) toServiceResources() ServiceResources {
-	resources := ServiceResources{}
+// applyTo overrides only the values set under deploy.resources, so the service's own
+// resources (including storage) are kept
+func (r DeployComposeResources) applyTo(resources *ServiceResources) {
 	if !r.Cpus.Value.IsZero() {
 		resources.CPU = r.Cpus
 	}
 	if !r.Memory.Value.IsZero() {
-		resources.Memory = r.Memory
+		resources.Memory = r.Memory.Quantity
 	}
-	return resources
 }
 
 func (endpoint *EndpointSpec) UnmarshalYAML(unmarshal func(interface{}) error) error {
@@ -1264,7 +1374,7 @@ func (healthcheckTest *HealtcheckTest) UnmarshalYAML(unmarshal func(interface{})
 	healthCheckLength := 2
 	if err == nil {
 		if len(rawList) == 0 {
-			return fmt.Errorf("healtcheck.test can not be an empty list")
+			return fmt.Errorf("healthcheck.test can not be an empty list")
 		}
 		switch rawList[0] {
 		case "NONE":
@@ -1274,14 +1384,14 @@ func (healthcheckTest *HealtcheckTest) UnmarshalYAML(unmarshal func(interface{})
 			*healthcheckTest = rawList[1:]
 		case "CMD-SHELL":
 			if len(rawList) != healthCheckLength {
-				return fmt.Errorf("'CMD-SHELL' healtcheck.test must have exactly 2 elements")
+				return fmt.Errorf("'CMD-SHELL' healthcheck.test must have exactly 2 elements")
 			}
-			*healthcheckTest, err = shellquote.Split(rawList[1])
+			*healthcheckTest, err = splitShellTest(rawList[1])
 			if err != nil {
 				return err
 			}
 		default:
-			return fmt.Errorf("when 'healtcheck.test' is a list the first item must be either 'NONE', 'CMD' or 'CMD-SHELL'")
+			return fmt.Errorf("when 'healthcheck.test' is a list the first item must be either 'NONE', 'CMD' or 'CMD-SHELL'")
 		}
 		return nil
 	}
@@ -1291,11 +1401,31 @@ func (healthcheckTest *HealtcheckTest) UnmarshalYAML(unmarshal func(interface{})
 	if err != nil {
 		return err
 	}
-	*healthcheckTest, err = shellquote.Split(rawString)
+	*healthcheckTest, err = splitShellTest(rawString)
 	if err != nil {
 		return err
 	}
 	return nil
+}
+
+// shellMetacharacters mark a healthcheck command that only behaves as written when a shell
+// interprets it, like the `||` in `pg_isready -U postgres || exit 1`.
+const shellMetacharacters = "|&;<>$`"
+
+// shellTestPrefix runs a healthcheck command through the container shell, the way Compose
+// defines the CMD-SHELL form and the string form of `test`.
+var shellTestPrefix = []string{"sh", "-c"}
+
+// splitShellTest turns a shell healthcheck command into the command to run. Commands that use
+// shell syntax keep their shell, so the probe runs exactly what was written; commands without
+// it are split into an exec form, as before.
+func splitShellTest(command string) (HealtcheckTest, error) {
+	if strings.ContainsAny(command, shellMetacharacters) {
+		test := make(HealtcheckTest, 0, len(shellTestPrefix)+1)
+		test = append(test, shellTestPrefix...)
+		return append(test, command), nil
+	}
+	return shellquote.Split(command)
 }
 
 func getProtocol(protocolName string) (apiv1.Protocol, error) {
@@ -1572,10 +1702,10 @@ func getDeployNotSupportedFields(svcName string, deploy *DeployInfoRaw) []string
 
 	if deploy.RestartPolicy != nil {
 		if deploy.RestartPolicy.Delay != nil {
-			notSupported = append(notSupported, fmt.Sprintf("services[%s].deploy.delay", svcName))
+			notSupported = append(notSupported, fmt.Sprintf("services[%s].deploy.restart_policy.delay", svcName))
 		}
 		if deploy.RestartPolicy.Window != nil {
-			notSupported = append(notSupported, fmt.Sprintf("services[%s].deploy.window", svcName))
+			notSupported = append(notSupported, fmt.Sprintf("services[%s].deploy.restart_policy.window", svcName))
 		}
 	}
 	if deploy.Mode != nil {
@@ -1752,6 +1882,57 @@ func validateExtensions(stack StackRaw) error {
 		return fmt.Errorf(`invalid compose manifest: The following fields are not supported.
     - %s
     More information is available here: https://okteto.com/docs/reference/docker-compose/`, strings.Join(nonValidFields, "\n    - "))
+	}
+	return nil
+}
+
+// composeEnvFile is an env_file entry: a path, or the long syntax with "required"
+type composeEnvFile struct {
+	Required *bool  `yaml:"required,omitempty"`
+	Path     string `yaml:"path"`
+}
+
+func (f *composeEnvFile) UnmarshalYAML(unmarshal func(interface{}) error) error {
+	var path string
+	if err := unmarshal(&path); err == nil {
+		f.Path = path
+		return nil
+	}
+	type composeEnvFileRaw composeEnvFile
+	var raw composeEnvFileRaw
+	if err := unmarshal(&raw); err != nil {
+		return err
+	}
+	if raw.Path == "" {
+		return fmt.Errorf("env_file entry requires a path")
+	}
+	*f = composeEnvFile(raw)
+	return nil
+}
+
+type composeEnvFiles struct {
+	optional map[string]bool
+	files    env.Files
+}
+
+func (c *composeEnvFiles) UnmarshalYAML(unmarshal func(interface{}) error) error {
+	var single string
+	if err := unmarshal(&single); err == nil {
+		c.files = env.Files{single}
+		return nil
+	}
+	var entries []composeEnvFile
+	if err := unmarshal(&entries); err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		c.files = append(c.files, entry.Path)
+		if entry.Required != nil && !*entry.Required {
+			if c.optional == nil {
+				c.optional = map[string]bool{}
+			}
+			c.optional[entry.Path] = true
+		}
 	}
 	return nil
 }

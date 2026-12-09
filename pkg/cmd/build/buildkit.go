@@ -138,14 +138,14 @@ func showBuildStatus(ch chan *client.SolveStatus, commandFail chan<- error, prog
 		d, err := progressui.NewDisplay(os.Stdout, progressui.TtyMode)
 		if err != nil {
 			// If an error occurs while attempting to create the tty display,
-			// fallback to using plain mode on stdout (in contrast to stderr).
+			// fallback to using plain mode on stdout.
 			d, err = progressui.NewDisplay(os.Stdout, progressui.PlainMode)
 			if err != nil {
 				oktetoLog.Infof("could not display build status: %s", err)
 				return err
 			}
 		}
-		// not using shared context to not disrupt display but let is finish reporting errors
+		// not using shared context to not disrupt display but let it finish reporting errors
 		if _, err := d.UpdateFrom(context.TODO(), ttyChannel); err != nil {
 			oktetoLog.Infof("could not display build status: %s", err)
 		}
@@ -156,17 +156,17 @@ func showBuildStatus(ch chan *client.SolveStatus, commandFail chan<- error, prog
 		return err
 	default:
 		// not using shared context to not disrupt display but let it finish reporting errors
-		d, err := progressui.NewDisplay(ioCtrl.Out(), progressui.PlainMode)
+		d, err := progressui.NewDisplay(plainProgressWriter(progress, ioCtrl.Out(), &buildWriter{}), progressui.PlainMode)
 		if err != nil {
-			// If an error occurs while attempting to create the tty display,
-			// fallback to using plain mode on stdout (in contrast to stderr).
+			// If an error occurs while attempting to create the plain display,
+			// fallback to using plain mode on stdout.
 			d, err = progressui.NewDisplay(os.Stdout, progressui.PlainMode)
 			if err != nil {
 				oktetoLog.Infof("could not display build status: %s", err)
 				return err
 			}
 		}
-		// not using shared context to not disrupt display but let is finish reporting errors
+		// not using shared context to not disrupt display but let it finish reporting errors
 		if _, err := d.UpdateFrom(context.TODO(), ch); err != nil {
 			oktetoLog.Infof("could not display build status: %s", err)
 		}
@@ -179,15 +179,15 @@ func showInLogBuffer(ch chan *client.SolveStatus, w stdio.Writer) {
 	// We use the plain channel to store the logs into a buffer and then show them in the UI
 	d, err := progressui.NewDisplay(w, progressui.PlainMode)
 	if err != nil {
-		// If an error occurs while attempting to create the tty display,
-		// fallback to using plain mode on stdout (in contrast to stderr).
+		// If an error occurs while attempting to create the plain display,
+		// fallback to using plain mode on the same writer.
 		d, err = progressui.NewDisplay(w, progressui.PlainMode)
 		if err != nil {
 			oktetoLog.Infof("could not display build status: %s", err)
 			return
 		}
 	}
-	// not using shared context to not disrupt display but let is finish reporting errors
+	// not using shared context to not disrupt display but let it finish reporting errors
 	if _, err := d.UpdateFrom(context.TODO(), ch); err != nil {
 		oktetoLog.Infof("could not display build status: %s", err)
 	}
@@ -196,5 +196,15 @@ func showInLogBuffer(ch chan *client.SolveStatus, w stdio.Writer) {
 func (*buildWriter) Write(p []byte) (int, error) {
 	msg := strings.TrimSpace(string(p))
 	oktetoLog.AddToBuffer(oktetoLog.InfoLevel, "%s", msg)
-	return 0, nil
+	return len(p), nil
+}
+
+// plainProgressWriter returns where the plain progress of a build is written. When plain progress is forced while
+// the output is a terminal (dependencies log at the same time), it is also stored in the output buffer, as the
+// tty progress does, so that the UI shows it
+func plainProgressWriter(progress string, out, buffer stdio.Writer) stdio.Writer {
+	if progress == oktetoLog.PlainFormat && oktetoLog.GetOutputFormat() == oktetoLog.TTYFormat {
+		return stdio.MultiWriter(out, buffer)
+	}
+	return out
 }

@@ -158,9 +158,10 @@
                 "driver": {
                   "type": "string",
                   "enum": [
+                    "gateway-api",
                     "istio"
                   ],
-                  "description": "The backend for divert. Currently, only 'istio' is supported"
+                  "description": "The backend for divert. Supported values are 'gateway-api' (default) and 'istio'"
                 },
                 "namespace": {
                   "type": "string",
@@ -220,12 +221,12 @@
         }
       ],
       "title": "deploy",
-      "description": "A list of commands to deploy your development environment. It's usually a combination of helm, kubectl, and okteto commands.\nDocumentation: https://www.okteto.com/docs/reference/okteto-manifest/#deploy-string-optional"
+      "description": "A list of commands to deploy your development environment. It's usually a combination of helm, kubectl, and okteto commands.\nDocumentation: https://www.okteto.com/docs/reference/okteto-manifest/#deploy"
     },
     "icon": {
       "type": "string",
       "title": "icon",
-      "description": "The icon associated to your development environment in the Okteto UI.\nDocumentation: https://www.okteto.com/docs/reference/okteto-manifest/#icon-string-optional-1"
+      "description": "The icon associated to your development environment in the Okteto UI.\nDocumentation: https://www.okteto.com/docs/reference/okteto-manifest/#icon"
     },
     "dependencies": {
       "oneOf": [
@@ -267,13 +268,28 @@
                 "wait": {
                   "type": "boolean",
                   "title": "wait",
-                  "description": "Whether to wait for the dependency to be ready"
+                  "description": "Whether the deploy commands wait for this dependency to be deployed before they start"
                 },
                 "timeout": {
                   "type": "string",
                   "pattern": "^[0-9]+(h|m|s)$",
                   "title": "timeout",
                   "description": "Maximum time to wait for the dependency to be ready"
+                },
+                "depends_on": {
+                  "oneOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  ],
+                  "title": "depends_on",
+                  "description": "Dependencies that must be deployed successfully before this one starts"
                 }
               },
               "additionalProperties": false,
@@ -287,7 +303,7 @@
         }
       ],
       "title": "dependencies",
-      "description": "A list of repositories you want to deploy as part of your development environment.\nDocumentation: https://www.okteto.com/docs/reference/okteto-manifest/#dependencies-string-optional"
+      "description": "A list of repositories you want to deploy as part of your development environment.\nDocumentation: https://www.okteto.com/docs/reference/okteto-manifest/#dependencies"
     },
     "dev": {
       "patternProperties": {
@@ -514,7 +530,7 @@
               "additionalProperties": false,
               "type": "object",
               "title": "metadata",
-              "description": "The metadata field allows to inject labels and annotations into your development container.\nDocumentation: https://www.okteto.com/docs/reference/okteto-manifest/#metadata-object-optional"
+              "description": "The metadata field allows you to inject labels and annotations into your development container.\nDocumentation: https://www.okteto.com/docs/reference/okteto-manifest/#metadata-object-optional"
             },
             "mode": {
               "type": "string",
@@ -523,7 +539,7 @@
                 "hybrid"
               ],
               "title": "mode",
-              "description": "Development mode (sync, hybrid)\nDocumentation: https://www.okteto.com/docs/reference/okteto-manifest/#mode-string-optional",
+              "description": "Development mode (sync, hybrid)\nDocumentation: https://www.okteto.com/docs/reference/okteto-manifest/#dev",
               "default": "sync"
             },
             "nodeSelector": {
@@ -627,7 +643,7 @@
                 }
               ],
               "title": "probes",
-              "description": "Used to enable or disable the Kubernetes probes of your development container. If set to 'true' \nDocumentation: https://www.okteto.com/docs/reference/okteto-manifest/#probes-boolean-optional"
+              "description": "Used to enable or disable the Kubernetes probes of your development container. If set to 'true', the liveness, readiness and startup probes are enabled.\nDocumentation: https://www.okteto.com/docs/reference/okteto-manifest/#probes-boolean-optional"
             },
             "remote": {
               "type": "integer",
@@ -775,7 +791,7 @@
               },
               "type": "array",
               "title": "services",
-              "description": "A list of services that you want to put on developer mode along your development container. The services work just like the development container, with one exception: they won't be able to start an interactive session.\nDocumentation: https://www.okteto.com/docs/reference/okteto-manifest/#services-object-optional"
+              "description": "A list of services that you want to put on development mode alongside your development container. The services work just like the development container, with one exception: they won't be able to start an interactive session.\nDocumentation: https://www.okteto.com/docs/reference/okteto-manifest/#services-object-optional"
             },
             "sync": {
               "oneOf": [
@@ -917,13 +933,13 @@
           },
           "additionalProperties": false,
           "type": "object",
-          "description": "The name of each development container must match the name of the Kubernetes Deployment or Statefulset that you want to put on development mode. If the name of your Deployment or Statefulset is dynamically generated, use the selector field to match the Deployment or Statefulset by labels.\nDocumentation: https://www.okteto.com/docs/reference/okteto-manifest/#dev-object-optional"
+          "description": "The name of each development container must match the name of the Kubernetes Deployment or Statefulset that you want to put on development mode. If the name of your Deployment or Statefulset is dynamically generated, use the selector field to match the Deployment or Statefulset by labels.\nDocumentation: https://www.okteto.com/docs/reference/okteto-manifest/#dev"
         }
       },
       "additionalProperties": false,
       "type": "object",
       "title": "dev",
-      "description": "A list of development containers to define the behavior of okteto up and synchronize your code in your development environment.\nDocumentation: https://www.okteto.com/docs/reference/okteto-manifest/#dev-object-optional"
+      "description": "A list of development containers to define the behavior of okteto up and synchronize your code in your development environment.\nDocumentation: https://www.okteto.com/docs/reference/okteto-manifest/#dev"
     },
     "forward": {
       "items": {
@@ -932,7 +948,7 @@
             "type": "string",
             "pattern": "^\\d+:[^:]+:\\d+$|^\\d+:\\d+$",
             "title": "forward",
-            "description": "Port forward in the format localPort:service:remotePort or localPort:remotePort"
+            "description": "Port forward in the format localPort:service:remotePort"
           },
           {
             "oneOf": [
@@ -1012,7 +1028,7 @@
       },
       "type": "array",
       "title": "forward",
-      "description": "Global port forwards to handle port collisions automatically between multiple okteto up sessions.\nDocumentation: https://www.okteto.com/docs/reference/okteto-manifest/#forward-string-optional-1"
+      "description": "Global port forwards to handle port collisions automatically between multiple okteto up sessions.\nDocumentation: https://www.okteto.com/docs/reference/okteto-manifest/#forward"
     },
     "external": {
       "patternProperties": {
@@ -1141,13 +1157,13 @@
           },
           "additionalProperties": false,
           "type": "object",
-          "description": "A list of images to build as part of your development environment.\n\n\nDocumentation: https://www.okteto.com/docs/reference/okteto-manifest/#build-object-optional"
+          "description": "An image to build as part of your development environment.\n\n\nDocumentation: https://www.okteto.com/docs/reference/okteto-manifest/#build"
         }
       },
       "additionalProperties": false,
       "type": "object",
       "title": "build",
-      "description": "A list of images to build as part of your development environment.\nDocumentation: https://www.okteto.com/docs/reference/okteto-manifest/#build-object-optional"
+      "description": "A list of images to build as part of your development environment.\nDocumentation: https://www.okteto.com/docs/reference/okteto-manifest/#build"
     },
     "test": {
       "patternProperties": {
@@ -1159,7 +1175,7 @@
               },
               "type": "array",
               "title": "artifacts",
-              "description": "A list of files and/or folder to be exported after the execution of the tests. They will be added relative to root context of the tests. If you want to export coverage reports and test results this is where they should go.\nDocumentation: https://www.okteto.com/docs/reference/okteto-manifest/#artifacts-string-optional"
+              "description": "A list of files and/or folders to be exported after the execution of the tests. They will be added relative to root context of the tests. If you want to export coverage reports and test results this is where they should go.\nDocumentation: https://www.okteto.com/docs/reference/okteto-manifest/#artifacts-string-optional"
             },
             "caches": {
               "items": {
@@ -1214,6 +1230,15 @@
               "title": "depends_on",
               "description": "A list of Test Containers this test depends on. When a Test Container is executed, all its dependencies are executed first. The Test Containers defined in depends_on must exist in the current Okteto Manifest.\nDocumentation: https://www.okteto.com/docs/reference/okteto-manifest/#depends_on-string-optional"
             },
+            "profiles": {
+              "items": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]*$"
+              },
+              "type": "array",
+              "title": "profiles",
+              "description": "A list of profiles the Test Container belongs to. Unless Test Containers are named in the command, 'okteto test' only runs the ones without profiles. Enable a profile with 'okteto test --profile \u003cname\u003e' or the OKTETO_PROFILES environment variable to run its Test Containers too. Their dependencies must have no profiles or an enabled profile."
+            },
             "hosts": {
               "items": {
                 "oneOf": [
@@ -1263,7 +1288,7 @@
       },
       "type": "object",
       "title": "test",
-      "description": "A dictionary of Test Containers to run tests using Remote Execution.\nDocumentation: https://www.okteto.com/docs/reference/okteto-manifest/#test-object-optional"
+      "description": "A dictionary of Test Containers to run tests using Remote Execution.\nDocumentation: https://www.okteto.com/docs/reference/okteto-manifest/#test"
     },
     "destroy": {
       "oneOf": [
@@ -1342,12 +1367,12 @@
         }
       ],
       "title": "destroy",
-      "description": "A list of commands to destroy external resources created by your development environment.\nDocumentation: https://www.okteto.com/docs/reference/okteto-manifest/#destroy-string-optional"
+      "description": "A list of commands to destroy external resources created by your development environment.\nDocumentation: https://www.okteto.com/docs/reference/okteto-manifest/#destroy"
     },
     "name": {
       "type": "string",
       "title": "name",
-      "description": "The name of your development environment. It defaults to the name of your git repository.\nDocumentation: https://www.okteto.com/docs/reference/okteto-manifest/#name-string-optional"
+      "description": "The name of your development environment. It defaults to the name of your git repository.\nDocumentation: https://www.okteto.com/docs/reference/okteto-manifest/#name"
     }
   },
   "additionalProperties": false,

@@ -70,37 +70,23 @@ type logger struct {
 	out    *logrus.Logger
 	file   *logrus.Entry
 
-	buf      *bytes.Buffer
-	replacer *strings.Replacer
-	spinner  *spinnerLogger
+	buf     *bytes.Buffer
+	spinner *spinnerLogger
 
 	stage      string
 	outputMode string
 
 	maskedWords []string
-	isMasked    bool
+	// masked is the copy of maskedWords that EnableMasking takes
+	masked   []string
+	isMasked bool
+
+	// mu guards stage, buf and the masking fields: dependencies deployed in parallel log at the same time
+	mu sync.RWMutex
 }
 
 var log = &logger{
 	out: logrus.New(),
-}
-
-// bufMu guards log.buf: builds running at the same time write to it concurrently
-var bufMu sync.Mutex
-
-// writeToBuffer appends msg to the output buffer
-func writeToBuffer(msg string) {
-	bufMu.Lock()
-	defer bufMu.Unlock()
-	log.buf.WriteString(msg)
-}
-
-// writeLineToBuffer appends msg and a new line to the output buffer
-func writeLineToBuffer(msg string) {
-	bufMu.Lock()
-	defer bufMu.Unlock()
-	log.buf.WriteString(msg)
-	log.buf.WriteString("\n")
 }
 
 func init() {
@@ -115,10 +101,14 @@ func Init(level logrus.Level) {
 	log.out.SetOutput(os.Stdout)
 	log.out.SetLevel(level)
 	log.writer = log.getWriter(TTYFormat)
+	log.mu.Lock()
 	log.maskedWords = []string{}
 	log.buf = &bytes.Buffer{}
+	log.mu.Unlock()
+	spinner := newSpinner()
 	log.spinner = &spinnerLogger{
-		sp:             newSpinner(),
+		sp:             spinner,
+		isActive:       spinner.Active,
 		spinnerSupport: !loadBool(OktetoDisableSpinnerEnvVar) && IsInteractive(),
 	}
 }
@@ -185,14 +175,52 @@ func SetOutputFormat(format string) {
 	log.spinner.spinnerSupport = !loadBool(OktetoDisableSpinnerEnvVar) && IsInteractive()
 }
 
-// GetOutputWriter sets the output format
+// GetOutputWriter returns the output writer
 func GetOutputWriter() OktetoWriter {
 	return log.writer
 }
 
 // SetStage sets the stage of the logger
 func SetStage(stage string) {
+	log.mu.Lock()
+	defer log.mu.Unlock()
 	log.stage = stage
+}
+
+// GetStage returns the stage of the logger
+func GetStage() string {
+	return log.getStage()
+}
+
+func (l *logger) getStage() string {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.stage
+}
+
+// getStageOrSet returns the stage of the logger, setting it to stage when it is empty
+func (l *logger) getStageOrSet(stage string) string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.stage == "" {
+		l.stage = stage
+	}
+	return l.stage
+}
+
+// writeRawToBuffer adds msg to the buffer of the running command, without a new line
+func (l *logger) writeRawToBuffer(msg string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.buf.WriteString(msg)
+}
+
+// writeToBuffer adds a line to the buffer of the running command
+func (l *logger) writeToBuffer(line string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.buf.WriteString(line)
+	l.buf.WriteString("\n")
 }
 
 // IsDebug checks if the level of the main logger is DEBUG or TRACE
@@ -210,39 +238,43 @@ func Debugf(format string, args ...interface{}) {
 	log.writer.Debugf(format, args...)
 }
 
-// Info writes a info-level log
+// Info writes an info-level log
 func Info(args ...interface{}) {
 	log.writer.Info(args...)
 }
 
-// Infof writes a info-level log with a format
+// Infof writes an info-level log with a format
 func Infof(format string, args ...interface{}) {
 	log.writer.Infof(format, args...)
 }
 
-// Error writes a error-level log
+// Error writes an error-level log
 func Error(args ...interface{}) {
 	log.writer.Error(args...)
 }
 
-// Errorf writes a error-level log with a format
+// Errorf writes an error-level log with a format
 func Errorf(format string, args ...interface{}) {
 	log.writer.Errorf(format, args...)
 }
 
-// Fatalf writes a error-level log with a format
+// Fatalf writes an error-level log with a format
 func Fatalf(format string, args ...interface{}) {
 	log.writer.Fatalf(format, args...)
 }
 
 // Yellow writes a line in yellow
 func Yellow(format string, args ...interface{}) {
-	log.writer.Yellow(format, args...)
+	msg := fmt.Sprintf(format, args...)
+	msg = redactMessage(msg)
+	log.writer.Yellow("%s", msg)
 }
 
 // Green writes a line in green
 func Green(format string, args ...interface{}) {
-	log.writer.Green(format, args...)
+	msg := fmt.Sprintf(format, args...)
+	msg = redactMessage(msg)
+	log.writer.Green("%s", msg)
 }
 
 // BlueString returns a string in blue
@@ -250,7 +282,7 @@ func BlueString(format string, args ...interface{}) string {
 	return blueString(format, args...)
 }
 
-// RedString returns a string in blue
+// RedString returns a string in red
 func RedString(format string, args ...interface{}) string {
 	return redString(format, args...)
 }
@@ -262,12 +294,16 @@ func BlueBackgroundString(format string, args ...interface{}) string {
 
 // Success prints a message with the success symbol first, and the text in green
 func Success(format string, args ...interface{}) {
-	log.writer.Success(format, args...)
+	msg := fmt.Sprintf(format, args...)
+	msg = redactMessage(msg)
+	log.writer.Success("%s", msg)
 }
 
 // Information prints a message with the information symbol first, and the text in blue
 func Information(format string, args ...interface{}) {
-	log.writer.Information(format, args...)
+	msg := fmt.Sprintf(format, args...)
+	msg = redactMessage(msg)
+	log.writer.Information("%s", msg)
 }
 
 // Question prints a message with the question symbol first, and the text in magenta
@@ -277,17 +313,23 @@ func Question(format string, args ...interface{}) error {
 
 // Warning prints a message with the warning symbol first, and the text in yellow
 func Warning(format string, args ...interface{}) {
-	log.writer.Warning(format, args...)
+	msg := fmt.Sprintf(format, args...)
+	msg = redactMessage(msg)
+	log.writer.Warning("%s", msg)
 }
 
 // FWarning prints a message with the warning symbol first, and the text in yellow to a specific writer
 func FWarning(w io.Writer, format string, args ...interface{}) {
-	log.writer.FWarning(w, format, args...)
+	msg := fmt.Sprintf(format, args...)
+	msg = redactMessage(msg)
+	log.writer.FWarning(w, "%s", msg)
 }
 
 // Hint prints a message with the text in blue
 func Hint(format string, args ...interface{}) {
-	log.writer.Hint(format, args...)
+	msg := fmt.Sprintf(format, args...)
+	msg = redactMessage(msg)
+	log.writer.Hint("%s", msg)
 }
 
 // Fail prints a message with the error symbol first, and the text in red
@@ -332,13 +374,26 @@ func IsInteractive() bool {
 
 // AddMaskedWord adds a new word to be redacted, only if longer than 5 chars
 func AddMaskedWord(word string) {
+	addMaskedWord(word, false)
+}
+
+// AddMaskedSecret adds a secret value to be redacted whatever its length.
+// The lines of a multiline value are still redacted only if longer than 5
+// chars, so a line like "}" doesn't redact every brace of the output
+func AddMaskedSecret(value string) {
+	addMaskedWord(value, true)
+}
+
+func addMaskedWord(word string, always bool) {
 	clean := strings.TrimSpace(word)
 
 	// only mask words longer than 5 chars (i.e. 'true' and 'false' won't be masked)
 	minCharsToMask := 5
-	if len(clean) <= minCharsToMask {
+	if clean == "" || (!always && len(clean) <= minCharsToMask) {
 		return
 	}
+	log.mu.Lock()
+	defer log.mu.Unlock()
 	log.maskedWords = append(log.maskedWords, clean)
 
 	crossPlatformCleanWord := strings.ReplaceAll(clean, "\r\n", "\n")
@@ -354,38 +409,84 @@ func AddMaskedWord(word string) {
 
 // EnableMasking starts redacting all variables
 func EnableMasking() {
+	log.mu.Lock()
+	defer log.mu.Unlock()
 	log.isMasked = true
-	sort.Slice(log.maskedWords, func(i, j int) bool {
-		return len(log.maskedWords[i]) > len(log.maskedWords[j])
-	})
-	oldnew := []string{}
-	for _, maskWord := range log.maskedWords {
-		oldnew = append(oldnew, maskWord)
-		oldnew = append(oldnew, "***")
-	}
-	log.replacer = strings.NewReplacer(oldnew...)
+	log.masked = append([]string(nil), log.maskedWords...)
 }
 
-// DisableMasking will stop showing secrets and vars
+// DisableMasking will stop redacting secrets and vars
 func DisableMasking() {
+	log.mu.Lock()
+	defer log.mu.Unlock()
 	log.isMasked = false
 }
 
 func redactMessage(message string) string {
+	log.mu.RLock()
+	defer log.mu.RUnlock()
 	if log.isMasked {
-		return log.replacer.Replace(message)
+		return mask(message, log.masked)
 	}
 	return message
 }
 
-// GetOutputBuffer returns the buffer of the running command
+// mask replaces the masked values and the GitHub tokens in message with "***". It finds
+// both in the original message and masks the union of what they cover: a value that holds
+// a token is masked whole, and a value that is part of a token, such as "github" in
+// "github_pat_…", doesn't break the token's shape and leave the rest of it in the clear.
+func mask(message string, values []string) string {
+	spans := githubTokenPattern.FindAllStringIndex(message, -1)
+	for _, value := range values {
+		if value == "" {
+			continue
+		}
+		for start := 0; ; {
+			i := strings.Index(message[start:], value)
+			if i < 0 {
+				break
+			}
+			spans = append(spans, []int{start + i, start + i + len(value)})
+			start += i + len(value)
+		}
+	}
+	if len(spans) == 0 {
+		return message
+	}
+	sort.Slice(spans, func(i, j int) bool { return spans[i][0] < spans[j][0] })
+
+	var sb strings.Builder
+	written := 0
+	start, end := spans[0][0], spans[0][1]
+	for _, span := range spans[1:] {
+		if span[0] < end {
+			end = max(end, span[1])
+			continue
+		}
+		sb.WriteString(message[written:start])
+		sb.WriteString("***")
+		written = end
+		start, end = span[0], span[1]
+	}
+	sb.WriteString(message[written:start])
+	sb.WriteString("***")
+	sb.WriteString(message[end:])
+	return sb.String()
+}
+
+// GetOutputBuffer returns a copy of the buffer of the running command.
+// It is a copy so that it can be read while dependencies deployed in parallel keep logging
 func GetOutputBuffer() *bytes.Buffer {
-	return log.buf
+	log.mu.RLock()
+	defer log.mu.RUnlock()
+	return bytes.NewBuffer(append([]byte(nil), log.buf.Bytes()...))
 }
 
 // AddToBuffer logs into the buffer but does not print anything
 func AddToBuffer(level, format string, args ...interface{}) {
-	log.writer.AddToBuffer(level, format, args...)
+	msg := fmt.Sprintf(format, args...)
+	msg = redactMessage(msg)
+	log.writer.AddToBuffer(level, "%s", msg)
 }
 
 func loadBool(env string) bool {

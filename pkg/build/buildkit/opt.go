@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	dockerConfig "github.com/docker/cli/cli/config"
@@ -28,6 +29,7 @@ import (
 	buildctl "github.com/moby/buildkit/cmd/buildctl/build"
 	"github.com/moby/buildkit/session"
 	"github.com/moby/buildkit/session/auth/authprovider"
+	"github.com/moby/buildkit/session/secrets"
 	"github.com/moby/buildkit/session/sshforward/sshprovider"
 	"github.com/okteto/okteto/pkg/constants"
 	"github.com/okteto/okteto/pkg/env"
@@ -38,6 +40,9 @@ import (
 	"github.com/okteto/okteto/pkg/types"
 	"github.com/spf13/afero"
 	"github.com/tonistiigi/fsutil"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
@@ -100,6 +105,7 @@ type SolveOptBuilder struct {
 	clientFactory clientFactory
 	fs            afero.Fs
 	secretMgr     secretBuildManager
+	buildContext  buildContextStrategy
 }
 
 // OktetoContextInterface is an interface to interact with the okteto context
@@ -139,6 +145,7 @@ func NewSolveOptBuilder(cf clientFactory, reg IsInOktetoRegistryChecker, okCtx O
 		secretMgr:     secretMgr,
 		clientFactory: cf,
 		okCtx:         okCtx,
+		buildContext:  newBuildContextStrategy(fs, logger),
 	}, nil
 }
 
@@ -260,13 +267,11 @@ func (b *SolveOptBuilder) Build(ctx context.Context, buildOptions *types.BuildOp
 		attachable = append(attachable, ssh)
 	}
 
-	if len(buildOptions.Secrets) > 0 {
-		secretProvider, err := buildctl.ParseSecret(buildOptions.Secrets)
-		if err != nil {
-			return nil, err
-		}
-		attachable = append(attachable, secretProvider)
+	secretProviders, err := newSecretProviders(buildOptions)
+	if err != nil {
+		return nil, err
 	}
+	attachable = append(attachable, secretProviders...)
 	localMounts := make(map[string]fsutil.FS, len(localDirs))
 	for name, dir := range localDirs {
 		mount, err := fsutil.NewFS(dir)
@@ -289,6 +294,7 @@ func (b *SolveOptBuilder) Build(ctx context.Context, buildOptions *types.BuildOp
 		// API, we should remove this flag.
 		Internal: env.LoadBoolean("OKTETO_BUILDKIT_INTERNAL_MODE"),
 	}
+	b.buildContext.configure(opt, buildOptions)
 
 	if buildOptions.Tag != "" {
 		opt.Exports = []client.ExportEntry{
@@ -367,7 +373,7 @@ func (b *SolveOptBuilder) getCompressionEnv(v compressionEnvVar) string {
 	return value
 }
 
-// validate validates the build options
+// validateTags validates the image tags
 func (b *SolveOptBuilder) validateTags(imageTag string) error {
 	if imageTag == "" {
 		return nil
@@ -405,6 +411,52 @@ func (b *SolveOptBuilder) extendRegistries(image string) string {
 		image = b.imageCtrl.ExpandOktetoGlobalRegistry(image)
 	}
 	return image
+}
+
+// newSecretProviders returns the provider of the build secrets, if there are any. BuildKit reads the file of a secret
+// when a RUN mounts it: the expanded copy for Secrets, and the file itself for RawSecrets
+func newSecretProviders(buildOptions *types.BuildOptions) ([]session.Attachable, error) {
+	inMemory := &inMemorySecretProvider{values: buildOptions.InMemorySecrets}
+	buildSecrets := append(slices.Clone(buildOptions.Secrets), buildOptions.RawSecrets...)
+	if len(buildSecrets) > 0 {
+		provider, err := buildctl.ParseSecret(buildSecrets)
+		if err != nil {
+			return nil, err
+		}
+		if len(inMemory.values) == 0 {
+			return []session.Attachable{provider}, nil
+		}
+		// BuildKit takes a single secrets provider per session, so the in-memory one answers for the rest
+		next, ok := provider.(secrets.SecretsServer)
+		if !ok {
+			return nil, fmt.Errorf("unexpected build secrets provider %T", provider)
+		}
+		inMemory.next = next
+	}
+	if len(inMemory.values) == 0 {
+		return nil, nil
+	}
+	return []session.Attachable{inMemory}, nil
+}
+
+// inMemorySecretProvider serves the secrets kept in memory, and passes any other secret on to next
+type inMemorySecretProvider struct {
+	values map[string][]byte
+	next   secrets.SecretsServer
+}
+
+func (p *inMemorySecretProvider) Register(server *grpc.Server) {
+	secrets.RegisterSecretsServer(server, p)
+}
+
+func (p *inMemorySecretProvider) GetSecret(ctx context.Context, req *secrets.GetSecretRequest) (*secrets.GetSecretResponse, error) {
+	if value, ok := p.values[req.ID]; ok {
+		return &secrets.GetSecretResponse{Data: value}, nil
+	}
+	if p.next == nil {
+		return nil, status.Errorf(codes.NotFound, "secret %s not found", req.ID)
+	}
+	return p.next.GetSecret(ctx, req)
 }
 
 // replaceSecretsSourceEnvWithTempFile reads the content of the src of a secret and replaces the envs to mount into dockerfile

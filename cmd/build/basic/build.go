@@ -33,7 +33,7 @@ type BuildRunner interface {
 	Run(ctx context.Context, buildOptions *types.BuildOptions, ioCtrl *io.Controller) error
 }
 
-// Builder It provides basic functionality to build images.
+// Builder provides basic functionality to build images.
 // This might be used as a base for more complex builders (e.g. v1, v2)
 type Builder struct {
 	BuildRunner BuildRunner
@@ -43,7 +43,7 @@ type Builder struct {
 	ShowBuildMessage bool
 }
 
-// Build builds the image defined by the BuildOptions used the BuildRunner passed as dependency
+// Build builds the image defined by the BuildOptions using the BuildRunner passed as dependency
 // of the builder
 func (ob *Builder) Build(ctx context.Context, options *types.BuildOptions) error {
 	path := "."

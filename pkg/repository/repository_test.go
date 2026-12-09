@@ -18,9 +18,9 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/go-git/go-git/v6"
-	"github.com/go-git/go-git/v6/plumbing"
-	"github.com/go-git/go-git/v6/plumbing/object"
+	"github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/okteto/okteto/pkg/constants"
 	"github.com/stretchr/testify/assert"
 )
@@ -322,7 +322,7 @@ func TestRepositoryURL_String(t *testing.T) {
 			expected: "https://okteto.com/docs",
 		},
 		{
-			name: "git scheme",
+			name: "ssh scheme with .git suffix",
 			url: repositoryURL{
 				URL: url.URL{
 					Scheme: "ssh",

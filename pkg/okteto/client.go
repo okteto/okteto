@@ -57,6 +57,9 @@ var serverName string
 var strictTLSOnce sync.Once
 var errURLNotSet = errors.New("the okteto URL is not set")
 
+// maxRedirects is the limit of the default http client
+const maxRedirects = 10
+
 const unauthorizedTokenPrefix = `non-200 OK status code: 401 Unauthorized body: "fail to find user with token`
 
 // graphqlClientInterface contains the functions that a graphqlClient must have
@@ -81,6 +84,8 @@ type ClientCfg struct {
 	CtxName string
 	Token   string
 	Cert    string
+	// NoProxy makes the client reach the API directly, ignoring the proxy env vars
+	NoProxy bool
 }
 
 func WithCtxName(ctxName string) Option {
@@ -92,6 +97,13 @@ func WithCtxName(ctxName string) Option {
 func WithToken(token string) Option {
 	return func(cfg *ClientCfg) {
 		cfg.Token = token
+	}
+}
+
+// WithoutProxy makes the client reach the API directly, ignoring the proxy env vars
+func WithoutProxy() Option {
+	return func(cfg *ClientCfg) {
+		cfg.NoProxy = true
 	}
 }
 
@@ -121,12 +133,12 @@ func NewOktetoClient(opts ...Option) (*Client, error) {
 	if cfg.Token == "" {
 		okCtx, exists := GetContextStore().Contexts[cfg.CtxName]
 		if !exists {
-			return nil, fmt.Errorf("%s context doesn't exists", cfg.CtxName)
+			return nil, fmt.Errorf("%s context doesn't exist", cfg.CtxName)
 		}
 		cfg.Token = okCtx.Token
 	}
 
-	httpClient, u, err := newOktetoHttpClient(cfg.CtxName, cfg.Token, "graphql")
+	httpClient, u, err := newOktetoHttpClient(cfg.CtxName, cfg.Token, "graphql", cfg.NoProxy)
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +160,7 @@ func NewOktetoClientStateless(ocfg *ClientCfg, opts ...Option) (*Client, error) 
 	return newOktetoClientFromGraphqlClient(u, httpClient)
 }
 
-func newOktetoHttpClient(contextName, token, oktetoUrlPath string) (*http.Client, string, error) {
+func newOktetoHttpClient(contextName, token, oktetoUrlPath string, noProxy bool) (*http.Client, string, error) {
 	if token == "" {
 		return nil, "", fmt.Errorf(oktetoErrors.ErrNotLogged, contextName)
 	}
@@ -178,9 +190,14 @@ func newOktetoHttpClient(contextName, token, oktetoUrlPath string) (*http.Client
 		ctxHttpClient = oktetoHttp.StrictSSLHTTPClient(sslTransportOption)
 	}
 
+	if transport, ok := ctxHttpClient.Transport.(*http.Transport); ok && noProxy {
+		transport.Proxy = nil
+	}
+
 	ctx := contextWithOauth2HttpClient(context.Background(), ctxHttpClient)
 
 	httpClient := oauth2.NewClient(ctx, src)
+	httpClient.CheckRedirect = sameHostRedirect
 	httpClient.Transport = &VersionedTransport{
 		Version:      config.VersionString,
 		RoundTripper: httpClient.Transport,
@@ -222,6 +239,7 @@ func newOktetoHttpClientStateless(contextName, token, cert, oktetoUrlPath string
 	ctx := contextWithOauth2HttpClient(context.Background(), ctxHttpClient)
 
 	httpClient := oauth2.NewClient(ctx, src)
+	httpClient.CheckRedirect = sameHostRedirect
 	httpClient.Transport = &VersionedTransport{
 		Version:      config.VersionString,
 		RoundTripper: httpClient.Transport,
@@ -261,6 +279,7 @@ func NewOktetoClientFromUrlAndToken(url, token string) (*Client, error) {
 	ctx := contextWithOauth2HttpClient(context.Background(), ctxHttpClient)
 
 	httpClient := oauth2.NewClient(ctx, src)
+	httpClient.CheckRedirect = sameHostRedirect
 	httpClient.Transport = &VersionedTransport{
 		Version:      config.VersionString,
 		RoundTripper: httpClient.Transport,
@@ -268,7 +287,19 @@ func NewOktetoClientFromUrlAndToken(url, token string) (*Client, error) {
 	return newOktetoClientFromGraphqlClient(u, httpClient)
 }
 
-// NewOktetoClientFromUrl creates a new client to connect with Okteto API provided an url
+// sameHostRedirect follows a redirect only to the host of the first request, and never from https to http
+func sameHostRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= maxRedirects {
+		return fmt.Errorf("stopped after %d redirects", maxRedirects)
+	}
+	first := via[0].URL
+	if !strings.EqualFold(req.URL.Hostname(), first.Hostname()) || (first.Scheme == "https" && req.URL.Scheme != "https") {
+		return http.ErrUseLastResponse
+	}
+	return nil
+}
+
+// NewOktetoClientFromUrl creates a new client to connect with Okteto API provided a URL
 func NewOktetoClientFromUrl(url string) (*Client, error) {
 	u, err := parseOktetoURL(url)
 	if err != nil {
@@ -362,7 +393,7 @@ func parseOktetoURLWithPath(u, path string) (string, error) {
 }
 
 func translateAPIErr(err error) error {
-	oktetoLog.Debugf("returnedAPI error: %s", err.Error())
+	oktetoLog.Debugf("returned API error: %s", err.Error())
 
 	e := strings.TrimPrefix(err.Error(), "graphql: ")
 	switch e {
@@ -377,7 +408,7 @@ func translateAPIErr(err error) error {
 	case "internal-server-error":
 		return fmt.Errorf("server temporarily unavailable, please try again")
 	case "non-200 OK status code: 401 Unauthorized body: \"\"":
-		return fmt.Errorf("unauthorized. Please run 'okteto context url' and try again")
+		return fmt.Errorf("unauthorized. Please run 'okteto context use <url>' and try again")
 	case "non-200 OK status code: 401 Unauthorized body: \"not-authorized\\n\"":
 		return fmt.Errorf(oktetoErrors.ErrNotLogged, GetContext().Name)
 	case "non-200 OK status code: 401 Unauthorized body: \"not-authorized: token is expired\\n\"":

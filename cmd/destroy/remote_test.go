@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/okteto/okteto/pkg/build/buildkit"
+	"github.com/okteto/okteto/pkg/catalog"
 	"github.com/okteto/okteto/pkg/deployable"
 	oktetoErrors "github.com/okteto/okteto/pkg/errors"
 	"github.com/okteto/okteto/pkg/externalresource"
@@ -56,7 +57,7 @@ func TestGetCommandFlags(t *testing.T) {
 					Name: "test",
 				},
 			},
-			expected: []string{"--name \"test\""},
+			expected: []string{"--name test"},
 		},
 		{
 			name: "name multiple words",
@@ -65,7 +66,7 @@ func TestGetCommandFlags(t *testing.T) {
 					Name: "this is a test",
 				},
 			},
-			expected: []string{"--name \"this is a test\""},
+			expected: []string{"--name 'this is a test'"},
 		},
 		{
 			name: "force destroy set",
@@ -75,7 +76,7 @@ func TestGetCommandFlags(t *testing.T) {
 					ForceDestroy: true,
 				},
 			},
-			expected: []string{"--name \"test\"", "--force-destroy"},
+			expected: []string{"--name test", "--force-destroy"},
 		},
 		{
 			name: "variables set",
@@ -88,7 +89,7 @@ func TestGetCommandFlags(t *testing.T) {
 					},
 				},
 			},
-			expected: []string{"--name \"test\"", "--var a=\"b\" --var c=\"d\""},
+			expected: []string{"--name test", "--var a=b --var c=d"},
 		},
 		{
 			name: "multiword var value",
@@ -98,7 +99,89 @@ func TestGetCommandFlags(t *testing.T) {
 					Variables: []string{"test=multi word value"},
 				},
 			},
-			expected: []string{"--name \"test\"", "--var test=\"multi word value\""},
+			expected: []string{"--name test", "--var 'test=multi word value'"},
+		},
+		{
+			name: "name with command substitution",
+			config: config{
+				opts: &Options{
+					Name: "$(echo x)",
+				},
+			},
+			expected: []string{"--name '$(echo x)'"},
+		},
+		{
+			name: "var value with command substitution",
+			config: config{
+				opts: &Options{
+					Name:      "test",
+					Variables: []string{"A=$(echo x)"},
+				},
+			},
+			expected: []string{"--name test", "--var 'A=$(echo x)'"},
+		},
+		{
+			name: "var value with a newline",
+			config: config{
+				opts: &Options{
+					Name:      "test",
+					Variables: []string{"A=multi\nline"},
+				},
+			},
+			expected: []string{"--name test", `--var 'A=multi\nline'`},
+		},
+		{
+			name: "var name with command substitution",
+			config: config{
+				opts: &Options{
+					Name:      "test",
+					Variables: []string{"$(echo x)=y"},
+				},
+			},
+			expected: []string{"--name test", "--var '$(echo x)=y'"},
+		},
+		{
+			name: "empty var value",
+			config: config{
+				opts: &Options{
+					Name:      "test",
+					Variables: []string{"A="},
+				},
+			},
+			expected: []string{"--name test", "--var A="},
+		},
+		{
+			// a stored variable with the same name travels as a --var, which remote-run doesn't read the action from
+			name: "catalog secret variables forwarded",
+			config: config{
+				opts: &Options{
+					Name:                            "test",
+					Variables:                       []string{"OKTETO_ACTION_NAME=stored-action"},
+					catalogSecretVariablesToForward: testCatalogSecretVariables,
+				},
+			},
+			expected: []string{
+				"--name test",
+				"--var OKTETO_ACTION_NAME=stored-action",
+				"--catalog-action action-name",
+				"--catalog-secret-variables-endpoint https://okteto.example/internal/catalog/secret-variables",
+			},
+		},
+		{
+			name: "catalog secret variables forwarded on force destroy",
+			config: config{
+				opts: &Options{
+					Name:                            "test",
+					ForceDestroy:                    true,
+					catalogSecretVariablesToForward: testCatalogSecretVariables,
+				},
+			},
+			expected: []string{
+				"--name test",
+				"--force-destroy",
+				"--catalog-action action-name",
+				"--catalog-secret-variables-endpoint https://okteto.example/internal/catalog/secret-variables",
+			},
 		},
 	}
 
@@ -150,7 +233,7 @@ func TestDestroyRemoteWithCtx(t *testing.T) {
 		BaseImage:        manifest.Destroy.Image,
 		ManifestPathFlag: "/path/to/manifest/okteto.yml",
 		TemplateName:     templateName,
-		CommandFlags:     []string{"--name \"test\""},
+		CommandFlags:     []string{"--name test"},
 		DockerfileName:   dockerfileTemporalName,
 		Deployable: deployable.Entity{
 			Commands: manifest.Destroy.Commands,
@@ -207,7 +290,7 @@ func TestDestroyRemote(t *testing.T) {
 		BaseImage:        manifest.Destroy.Image,
 		ManifestPathFlag: "/path/to/manifest/okteto.yml",
 		TemplateName:     templateName,
-		CommandFlags:     []string{"--name \"test\""},
+		CommandFlags:     []string{"--name test"},
 		DockerfileName:   dockerfileTemporalName,
 		Deployable: deployable.Entity{
 			Commands: manifest.Destroy.Commands,
@@ -239,6 +322,66 @@ func TestDestroyRemote(t *testing.T) {
 	runner.AssertExpectations(t)
 }
 
+func TestDestroyRemoteForwardsTheCatalogSecretVariablesToRemoteRun(t *testing.T) {
+	manifest := &model.Manifest{
+		Destroy: &model.DestroyInfo{
+			Commands: []model.DeployCommand{{Name: "command 1", Command: "test-command"}},
+		},
+	}
+	var params *remote.Params
+	runner := &fakeRemoteRunner{}
+	runner.On("Run", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		params = args.Get(1).(*remote.Params)
+	}).Return(nil)
+	rd := &remoteDestroyCommand{
+		runner:      runner,
+		workdirCtrl: fakefs.NewFakeWorkingDirectoryCtrl("/path/to/manifest"),
+	}
+	opts := &Options{
+		Name:                            "test",
+		Manifest:                        manifest,
+		catalogSecretVariablesToForward: testCatalogSecretVariables,
+	}
+
+	err := rd.Destroy(context.Background(), opts)
+
+	require.NoError(t, err)
+	expected := []string{
+		`--name test`,
+		`--catalog-action action-name`,
+		`--catalog-secret-variables-endpoint https://okteto.example/internal/catalog/secret-variables`,
+	}
+	require.Equal(t, expected, params.CommandFlags)
+	require.Equal(t, []remote.FileSecret{{ID: catalog.SecretVariablesTokenSecretID, Path: "/run/secrets/catalog-secret-variables/token"}}, params.Secrets)
+}
+
+func TestDestroyRemoteForwardsTheGitCredentialsEndpointToRemoteRun(t *testing.T) {
+	manifest := &model.Manifest{
+		Destroy: &model.DestroyInfo{
+			Commands: []model.DeployCommand{{Name: "command 1", Command: "test-command"}},
+		},
+	}
+	var params *remote.Params
+	runner := &fakeRemoteRunner{}
+	runner.On("Run", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		params = args.Get(1).(*remote.Params)
+	}).Return(nil)
+	rd := &remoteDestroyCommand{
+		runner:      runner,
+		workdirCtrl: fakefs.NewFakeWorkingDirectoryCtrl("/path/to/manifest"),
+	}
+	opts := &Options{
+		Name:                   "test",
+		Manifest:               manifest,
+		GitCredentialsEndpoint: "https://okteto-internal-api.okteto.example:8443/internal/git/credentials",
+	}
+
+	err := rd.Destroy(context.Background(), opts)
+
+	require.NoError(t, err)
+	require.Equal(t, "https://okteto-internal-api.okteto.example:8443/internal/git/credentials", params.GitCredentialsEndpoint)
+}
+
 func TestDestroyRemoteWithError(t *testing.T) {
 	workdirCtrl := fakefs.NewFakeWorkingDirectoryCtrl("/path/to/manifest")
 	manifest := &model.Manifest{
@@ -262,7 +405,7 @@ func TestDestroyRemoteWithError(t *testing.T) {
 		BaseImage:        manifest.Destroy.Image,
 		ManifestPathFlag: "/path/to/manifest/okteto.yml",
 		TemplateName:     templateName,
-		CommandFlags:     []string{"--name \"test\""},
+		CommandFlags:     []string{"--name test"},
 		DockerfileName:   dockerfileTemporalName,
 		Deployable: deployable.Entity{
 			Commands: manifest.Destroy.Commands,

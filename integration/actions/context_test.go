@@ -17,6 +17,7 @@
 package actions
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -56,10 +57,13 @@ func executeContextAction() error {
 	if token == "" {
 		token = okteto.GetContext().Token
 	}
+	if token == "" {
+		return errors.New("no okteto token: set OKTETO_TOKEN or run 'okteto context use' first")
+	}
 
 	actionRepo := fmt.Sprintf("%s%s.git", githubHTTPSURL, contextPath)
 	actionFolder := strings.Split(contextPath, "/")[1]
-	log.Printf("cloning build action repository: %s", actionRepo)
+	log.Printf("cloning context action repository: %s", actionRepo)
 	if err := integration.CloneGitRepoWithBranch(actionRepo, oktetoVersion); err != nil {
 		if err := integration.CloneGitRepo(actionRepo); err != nil {
 			return err
@@ -74,11 +78,9 @@ func executeContextAction() error {
 	command := fmt.Sprintf("%s/entrypoint.sh", actionFolder)
 	args := []string{token, oktetoURL}
 	cmd := exec.Command(command, args...)
-	cmd.Env = os.Environ()
-	o, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%s %s: %s", command, strings.Join(args, " "), string(o))
+	cmd.Env = append(os.Environ(), "INPUT_TOKEN="+token, "INPUT_URL="+oktetoURL)
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("%s: %w", command, err)
 	}
-	log.Printf("context output: \n%s\n", string(o))
 	return nil
 }

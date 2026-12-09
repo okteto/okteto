@@ -59,7 +59,7 @@ func (*JSONLogFormat) Format(entry *logrus.Entry) ([]byte, error) {
 	outputJSON := &jsonMessage{
 		Level:     level,
 		Timestamp: time.Now().Unix(),
-		Stage:     log.stage,
+		Stage:     log.getStage(),
 		Message:   entry.Message,
 	}
 	messageJSON, err := json.Marshal(outputJSON)
@@ -94,7 +94,7 @@ func (*JSONWriter) Debugf(format string, args ...interface{}) {
 	}
 }
 
-// Info writes a info-level log
+// Info writes an info-level log
 func (*JSONWriter) Info(args ...interface{}) {
 	log.out.Info(args...)
 	if log.file != nil {
@@ -102,7 +102,7 @@ func (*JSONWriter) Info(args ...interface{}) {
 	}
 }
 
-// Infof writes a info-level log with a format
+// Infof writes an info-level log with a format
 func (*JSONWriter) Infof(format string, args ...interface{}) {
 	log.out.Infof(format, args...)
 	if log.file != nil {
@@ -110,7 +110,7 @@ func (*JSONWriter) Infof(format string, args ...interface{}) {
 	}
 }
 
-// Error writes a error-level log
+// Error writes an error-level log
 func (*JSONWriter) Error(args ...interface{}) {
 	log.out.Error(args...)
 	if log.file != nil {
@@ -118,7 +118,7 @@ func (*JSONWriter) Error(args ...interface{}) {
 	}
 }
 
-// Errorf writes a error-level log with a format
+// Errorf writes an error-level log with a format
 func (*JSONWriter) Errorf(format string, args ...interface{}) {
 	log.out.Errorf(format, args...)
 	if log.file != nil {
@@ -126,7 +126,7 @@ func (*JSONWriter) Errorf(format string, args ...interface{}) {
 	}
 }
 
-// Fatalf writes a error-level log with a format
+// Fatalf writes an error-level log with a format
 func (*JSONWriter) Fatalf(format string, args ...interface{}) {
 	if log.file != nil {
 		log.file.Errorf(format, args...)
@@ -159,9 +159,9 @@ func (w *JSONWriter) Information(format string, args ...interface{}) {
 	w.FPrintln(w.out.Out, fmt.Sprintf("%s %s", informationSymbol, fmt.Sprintf(format, args...)))
 }
 
-// Question prints a message with the question symbol first, and the text in magenta
+// Question returns an error because questions can't be asked in json mode
 func (*JSONWriter) Question(_ string, _ ...interface{}) error {
-	return fmt.Errorf("can't ask questions on json mode")
+	return fmt.Errorf("can't ask questions in json mode")
 }
 
 // Warning prints a message with the warning symbol first, and the text in yellow
@@ -169,7 +169,7 @@ func (w *JSONWriter) Warning(format string, args ...interface{}) {
 	log.out.Infof(format, args...)
 	msg := fmt.Sprintf("%s %s", warningSymbol, fmt.Sprintf(format, args...))
 	if msg != "" {
-		msg := convertToJSON("warn", log.stage, msg)
+		msg := convertToJSON("warn", log.getStage(), msg)
 		if msg != "" {
 			fmt.Fprintln(w.out.Out, msg)
 		}
@@ -181,7 +181,7 @@ func (*JSONWriter) FWarning(writer io.Writer, format string, args ...interface{}
 	log.out.Infof(format, args...)
 	msg := fmt.Sprintf("%s %s", warningSymbol, fmt.Sprintf(format, args...))
 	if msg != "" {
-		msg := convertToJSON("warn", log.stage, msg)
+		msg := convertToJSON("warn", log.getStage(), msg)
 		if msg != "" {
 			fmt.Fprintln(writer, msg)
 		}
@@ -199,12 +199,9 @@ func (w *JSONWriter) Fail(format string, args ...interface{}) {
 	log.out.Infof(format, args...)
 	msg := fmt.Sprintf("%s %s", errorSymbol, fmt.Sprintf(format, args...))
 	if msg != "" {
-		if log.stage == "" {
-			log.stage = UnexpectedErrorStage
-		}
-		msg = convertToJSON(ErrorLevel, log.stage, msg)
+		msg = convertToJSON(ErrorLevel, log.getStageOrSet(UnexpectedErrorStage), msg)
 		if msg != "" {
-			writeLineToBuffer(msg)
+			log.writeToBuffer(msg)
 			fmt.Fprintln(w.out.Out, msg)
 		}
 	}
@@ -217,28 +214,36 @@ func (w *JSONWriter) Println(args ...interface{}) {
 
 // Fprintf prints a line with format
 func (w *JSONWriter) Fprintf(writer io.Writer, format string, a ...interface{}) {
+	w.fprintfWithStage(writer, log.getStage(), format, a...)
+}
+
+func (w *JSONWriter) fprintfWithStage(writer io.Writer, stage, format string, a ...interface{}) {
 	msg := fmt.Sprintf(format, a...)
 	if strings.HasSuffix(format, "\n") {
-		w.FPrintln(writer, msg)
+		w.fprintlnWithStage(writer, stage, msg)
 		return
 	}
 	if msg != "" && writer == w.out.Out {
-		msg = convertToJSON(InfoLevel, log.stage, msg)
+		msg = convertToJSON(InfoLevel, stage, msg)
 		if msg != "" {
-			writeLineToBuffer(msg)
+			log.writeToBuffer(msg)
 		}
 		fmt.Fprint(writer, msg)
 	}
 
 }
 
-// FPrintln prints a line with format
+// FPrintln prints a line to the given writer
 func (w *JSONWriter) FPrintln(writer io.Writer, args ...interface{}) {
+	w.fprintlnWithStage(writer, log.getStage(), args...)
+}
+
+func (w *JSONWriter) fprintlnWithStage(writer io.Writer, stage string, args ...interface{}) {
 	msg := fmt.Sprint(args...)
 	if msg != "" && writer == w.out.Out {
-		msg = convertToJSON(InfoLevel, log.stage, msg)
+		msg = convertToJSON(InfoLevel, stage, msg)
 		if msg != "" {
-			writeLineToBuffer(msg)
+			log.writeToBuffer(msg)
 			fmt.Fprintln(writer, msg)
 		}
 
@@ -247,9 +252,9 @@ func (w *JSONWriter) FPrintln(writer io.Writer, args ...interface{}) {
 
 // Print writes a line with colors
 func (w *JSONWriter) Print(args ...interface{}) {
-	msg := convertToJSON(InfoLevel, log.stage, fmt.Sprint(args...))
+	msg := convertToJSON(InfoLevel, log.getStage(), fmt.Sprint(args...))
 	if msg != "" {
-		writeLineToBuffer(msg)
+		log.writeToBuffer(msg)
 		fmt.Fprint(w.out.Out, msg)
 	}
 
@@ -284,20 +289,20 @@ func convertToJSON(level, stage, message string) string {
 	return string(messageJSON)
 }
 
-// AddToBuffer logs into the buffer and writes to stdout if its a json writer
+// AddToBuffer logs into the buffer and writes to stdout if it's a json writer
 func (w *JSONWriter) AddToBuffer(level, format string, a ...interface{}) {
 	msg := fmt.Sprintf(format, a...)
-	msg = convertToJSON(level, log.stage, msg)
+	msg = convertToJSON(level, log.getStage(), msg)
 	if msg != "" {
-		writeLineToBuffer(msg)
+		log.writeToBuffer(msg)
 		fmt.Fprintln(w.out.Out, msg)
 	}
 }
 
-// Write logs into the buffer but does not print anything
+// Write converts the message to json and writes it to the output
 func (w *JSONWriter) Write(p []byte) (n int, err error) {
 	msg := string(p)
-	msg = convertToJSON(InfoLevel, log.stage, msg)
+	msg = convertToJSON(InfoLevel, log.getStage(), msg)
 	if msg != "" {
 		if _, err := w.out.Out.Write([]byte("")); err != nil {
 			return 0, err

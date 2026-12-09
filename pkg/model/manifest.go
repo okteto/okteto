@@ -14,13 +14,13 @@
 package model
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/a8m/envsubst"
 	"github.com/okteto/okteto/pkg/build"
@@ -35,7 +35,6 @@ import (
 	"github.com/okteto/okteto/pkg/model/forward"
 	"github.com/spf13/afero"
 	"gopkg.in/yaml.v2"
-	yaml3 "gopkg.in/yaml.v3"
 )
 
 // Archetype represents the type of manifest
@@ -44,48 +43,15 @@ type Archetype string
 var (
 	// StackType represents a stack manifest type
 	StackType Archetype = "compose"
-	// OktetoType represents a okteto manifest type
+	// OktetoType represents an okteto manifest type
 	OktetoType Archetype = "okteto"
-	// OktetoManifestType represents a okteto manifest type
+	// OktetoManifestType represents an okteto manifest type
 	OktetoManifestType Archetype = "manifest"
-	// PipelineType represents a okteto pipeline manifest type
+	// PipelineType represents an okteto pipeline manifest type
 	PipelineType Archetype = "pipeline"
 )
 
-const (
-	buildHeadComment = "The build section defines how to build the images of your development environment\nMore info: https://www.okteto.com/docs/reference/okteto-manifest/#build"
-	buildExample     = `build:
-  my-service:
-    context: .`
-	buildSvcEnvVars   = "You can use the following env vars to refer to this image in your deploy commands:\n - OKTETO_BUILD_%s_REGISTRY: image registry\n - OKTETO_BUILD_%s_REPOSITORY: image repo\n - OKTETO_BUILD_%s_IMAGE: image name\n - OKTETO_BUILD_%s_SHA: image tag sha256"
-	deployHeadComment = "The deploy section defines how to deploy your development environment\nMore info: https://www.okteto.com/docs/reference/okteto-manifest/#deploy"
-	deployExample     = `deploy:
-  commands:
-  - name: Deploy
-    command: echo 'Replace this line with the proper 'helm' or 'kubectl' commands to deploy your development environment'`
-	devHeadComment = "The dev section defines how to activate a development container\nMore info: https://www.okteto.com/docs/reference/okteto-manifest/#dev"
-	devExample     = `dev:
-  sample:
-    image: okteto/dev:latest
-    command: bash
-    workdir: /usr/src/app
-    sync:
-      - .:/usr/src/app
-    environment:
-      - name=$USER
-    forward:
-      - 8080:80`
-	dependenciesHeadComment = "The dependencies section defines other git repositories to be deployed as part of your development environment\nMore info: https://www.okteto.com/docs/reference/okteto-manifest/#dependencies"
-	dependenciesExample     = `dependencies:
-  - https://github.com/okteto/sample`
-
-	// FakeCommand prints into terminal a fake command
-	FakeCommand = "echo 'Replace this line with the proper 'helm' or 'kubectl' commands to deploy your development environment'"
-)
-
-var (
-	priorityOrder = []string{"dev", "dependencies", "deploy", "build", "name"}
-)
+var legacyNginxDriverWarningOnce = sync.Once{}
 
 // Manifest represents an okteto manifest
 type Manifest struct {
@@ -264,7 +230,7 @@ func pathExistsAndDir(path string) bool {
 	return info.IsDir()
 }
 
-// GetManifestV2 gets a manifest from a path or search for the files to generate it
+// GetManifestV2 gets a manifest from a path or searches for the files to generate it
 func GetManifestV2(manifestPath string, fs afero.Fs) (*Manifest, error) {
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -335,7 +301,7 @@ func GetManifestV2(manifestPath string, fs afero.Fs) (*Manifest, error) {
 func getManifestFromFile(cwd, manifestPath string, fs afero.Fs) (*Manifest, error) {
 	devManifest, err := getOktetoManifest(manifestPath)
 	if err != nil {
-		oktetoLog.Info("devManifest err, fallback to stack unmarshall")
+		oktetoLog.Info("devManifest err, fallback to stack unmarshal")
 		stackManifest := &Manifest{
 			Type: StackType,
 			Deploy: &DeployInfo{
@@ -470,7 +436,7 @@ func GetInferredManifest(cwd string, fs afero.Fs) (*Manifest, error) {
 
 	return nil, oktetoErrors.UserError{
 		E:    oktetoErrors.ErrCouldNotInferAnyManifest,
-		Hint: "Check https://www.okteto.com/docs/get-started/deploy-your-app/ to deploy your application",
+		Hint: "Check https://www.okteto.com/docs/get-started/quickstart/ to deploy your application",
 	}
 }
 
@@ -512,7 +478,7 @@ func isEmptyManifestFile(bytes []byte) bool {
 	return false
 }
 
-// Read reads an okteto manifests
+// Read reads an okteto manifest
 func Read(bytes []byte) (*Manifest, error) {
 	manifest := NewManifest()
 
@@ -539,6 +505,9 @@ func (m *Manifest) validate() error {
 	if err := m.Build.Validate(); err != nil {
 		return err
 	}
+	if err := m.Dependencies.Validate(); err != nil {
+		return err
+	}
 	return m.validateDivert()
 }
 
@@ -558,7 +527,7 @@ func (s *Secret) validate() error {
 	return nil
 }
 
-// SanitizeSvcNames sanitize service names in 'dev', 'build' and 'global forward' sections
+// SanitizeSvcNames sanitizes service names in 'dev', 'build' and 'global forward' sections
 func (m *Manifest) SanitizeSvcNames() error {
 	sanitizedServicesNames := make(map[string]string)
 	for devKey, dev := range m.Dev {
@@ -611,15 +580,15 @@ func (m *Manifest) validateDivert() error {
 	}
 
 	switch m.Deploy.Divert.Driver {
-	case constants.OktetoDivertNginxDriver:
+	case constants.OktetoDivertGatewayAPIDriver:
 		if m.Deploy.Divert.Namespace == "" {
 			return fmt.Errorf("the field 'deploy.divert.namespace' is mandatory")
 		}
 		if len(m.Deploy.Divert.VirtualServices) > 0 {
-			return fmt.Errorf("the field 'deploy.divert.virtualServices' is not supported with the nginx driver")
+			return fmt.Errorf("the field 'deploy.divert.virtualServices' is not supported with the gateway-api driver")
 		}
 		if len(m.Deploy.Divert.Hosts) > 0 {
-			return fmt.Errorf("the field 'deploy.divert.host' is not supported with the nginx driver")
+			return fmt.Errorf("the field 'deploy.divert.hosts' is not supported with the gateway-api driver")
 		}
 	case constants.OktetoDivertIstioDriver:
 		if m.Deploy.Divert.DeprecatedService != "" {
@@ -657,7 +626,13 @@ func (m *Manifest) setDefaults() error {
 	if m.Deploy != nil && m.Deploy.Divert != nil {
 		var err error
 		if m.Deploy.Divert.Driver == "" {
-			m.Deploy.Divert.Driver = constants.OktetoDivertNginxDriver
+			m.Deploy.Divert.Driver = constants.OktetoDivertGatewayAPIDriver
+		}
+		if m.Deploy.Divert.Driver == constants.OktetoDivertLegacyNginxDriver {
+			legacyNginxDriverWarningOnce.Do(func() {
+				oktetoLog.Warning("The divert driver '%s' is deprecated and will be removed in a future version. Use '%s' instead", constants.OktetoDivertLegacyNginxDriver, constants.OktetoDivertGatewayAPIDriver)
+			})
+			m.Deploy.Divert.Driver = constants.OktetoDivertGatewayAPIDriver
 		}
 		m.Deploy.Divert.Namespace, err = env.ExpandEnvIfNotEmpty(m.Deploy.Divert.Namespace)
 		if err != nil {
@@ -792,9 +767,7 @@ func (manifest *Manifest) ExpandEnvVars() error {
 	}
 
 	for devName, devInfo := range manifest.Dev {
-		if _, ok := manifest.Build[devName]; ok && devInfo.Image == "" && devInfo.Autocreate {
-			devInfo.Image = fmt.Sprintf("${OKTETO_BUILD_%s_IMAGE}", strings.ToUpper(strings.ReplaceAll(devName, "-", "_")))
-		}
+		manifest.InferAutocreateImageFromBuild(devName)
 		if devInfo.Image != "" {
 			devInfo.Image, err = env.ExpandEnvIfNotEmpty(devInfo.Image)
 			if err != nil {
@@ -810,6 +783,19 @@ func (manifest *Manifest) ExpandEnvVars() error {
 	}
 
 	return nil
+}
+
+// InferAutocreateImageFromBuild sets the image of an 'autocreate' development container that doesn't define one
+// to the image built by the 'build' entry with the same name, referenced as ${OKTETO_BUILD_<NAME>_IMAGE}
+func (manifest *Manifest) InferAutocreateImageFromBuild(devName string) {
+	dev, ok := manifest.Dev[devName]
+	if !ok || !dev.Autocreate || dev.Image != "" {
+		return
+	}
+	if _, ok := manifest.Build[devName]; !ok {
+		return
+	}
+	dev.Image = fmt.Sprintf("${OKTETO_BUILD_%s_IMAGE}", strings.ToUpper(strings.ReplaceAll(devName, "-", "_")))
 }
 
 // InferFromStack infers data, mainly dev services and build information from services defined in the stackfile
@@ -909,224 +895,6 @@ func (m *Manifest) InferFromStack(cwd string) (*Manifest, error) {
 	return m, nil
 }
 
-// WriteToFile writes a manifest to a file with comments to make it easier to understand
-func (m *Manifest) WriteToFile(filePath string) error {
-	if m.Deploy != nil {
-		if len(m.Deploy.Commands) == 0 && m.Deploy.ComposeSection == nil {
-			m.Deploy.Commands = []DeployCommand{
-				{
-					Name:    FakeCommand,
-					Command: FakeCommand,
-				},
-			}
-		}
-	}
-	for dName, d := range m.Dev {
-		d.Name = ""
-		if d.Image == "" {
-			if v, ok := m.Build[dName]; ok {
-				if v.Image != "" {
-					d.Image = v.Image
-				} else {
-					d.Image = ""
-				}
-			} else {
-				d.Image = ""
-			}
-		}
-	}
-	// Unmarshal with yamlv2 because we have the marshal with yaml v2
-	b, err := yaml.Marshal(m)
-	if err != nil {
-		return err
-	}
-	doc := yaml3.Node{}
-	if err := yaml3.Unmarshal(b, &doc); err != nil {
-		return err
-	}
-	doc = *doc.Content[0]
-	currentSection := ""
-	for idx, section := range doc.Content {
-		switch section.Value {
-		case "build":
-			currentSection = "build"
-			section.HeadComment = buildHeadComment
-		case "deploy":
-			currentSection = "deploy"
-			section.HeadComment = deployHeadComment
-		case "dev":
-			currentSection = "dev"
-			section.HeadComment = devHeadComment
-		}
-		if idx%2 == 0 {
-			continue
-		}
-		if currentSection == "build" {
-			for _, subsection := range section.Content {
-				if subsection.Kind != yaml3.ScalarNode {
-					continue
-				}
-				serviceName := strings.ToUpper(strings.ReplaceAll(subsection.Value, "-", "_"))
-				subsection.HeadComment = fmt.Sprintf(buildSvcEnvVars, serviceName, serviceName, serviceName, serviceName)
-			}
-		}
-	}
-
-	m.reorderDocFields(&doc)
-
-	buffer := bytes.NewBuffer(nil)
-	encoder := yaml3.NewEncoder(buffer)
-	encoder.SetIndent(2)
-
-	err = encoder.Encode(doc)
-	if err != nil {
-		return err
-	}
-	out := addEmptyLineBetweenSections(buffer.Bytes())
-	if err := os.WriteFile(filePath, out, 0600); err != nil {
-		oktetoLog.Infof("failed to write stignore file: %s", err)
-		return err
-	}
-	return nil
-}
-
-// reorderDocFields orders the manifest to be: name -> build -> deploy -> dependencies -> dev
-func (*Manifest) reorderDocFields(doc *yaml3.Node) {
-	contentCopy := []*yaml3.Node{}
-	nodes := []int{}
-	nameDefinitionIdx := getDocIdx(doc.Content, "name")
-	if nameDefinitionIdx != -1 {
-		contentCopy = append(contentCopy, doc.Content[nameDefinitionIdx], doc.Content[nameDefinitionIdx+1])
-		nodes = append(nodes, nameDefinitionIdx, nameDefinitionIdx+1)
-	}
-
-	buildDefinitionIdx := getDocIdx(doc.Content, "build")
-	if buildDefinitionIdx != -1 {
-		contentCopy = append(contentCopy, doc.Content[buildDefinitionIdx], doc.Content[buildDefinitionIdx+1])
-		nodes = append(nodes, buildDefinitionIdx, buildDefinitionIdx+1)
-	} else {
-		whereToInject := getDocIdxWithPrior(contentCopy, "name")
-		contentCopy[whereToInject].FootComment = fmt.Sprintf("%s\n%s", buildHeadComment, buildExample)
-	}
-
-	deployDefinitionIdx := getDocIdx(doc.Content, "deploy")
-	if deployDefinitionIdx != -1 {
-		contentCopy = append(contentCopy, doc.Content[deployDefinitionIdx], doc.Content[deployDefinitionIdx+1])
-		nodes = append(nodes, deployDefinitionIdx, deployDefinitionIdx+1)
-	} else {
-		whereToInject := getDocIdxWithPrior(contentCopy, "build")
-		footComment := fmt.Sprintf("%s\n%s", deployHeadComment, deployExample)
-		if buildDefinitionIdx == -1 {
-			footComment = "\n" + footComment
-		}
-		if contentCopy[whereToInject].FootComment == "" {
-			contentCopy[whereToInject].FootComment = footComment
-		} else {
-			contentCopy[whereToInject].FootComment += footComment
-		}
-	}
-
-	dependenciesDefinitionIdx := getDocIdx(doc.Content, "dependencies")
-	if dependenciesDefinitionIdx != -1 {
-		contentCopy = append(contentCopy, doc.Content[dependenciesDefinitionIdx], doc.Content[dependenciesDefinitionIdx+1])
-		nodes = append(nodes, dependenciesDefinitionIdx, dependenciesDefinitionIdx+1)
-	} else {
-		whereToInject := getDocIdxWithPrior(contentCopy, "deploy")
-		footComment := fmt.Sprintf("%s\n%s", dependenciesHeadComment, dependenciesExample)
-		if deployDefinitionIdx == -1 {
-			footComment = "\n\n" + footComment
-		}
-		if contentCopy[whereToInject].FootComment == "" {
-			contentCopy[whereToInject].FootComment = footComment
-		} else {
-			contentCopy[whereToInject].FootComment += footComment
-		}
-	}
-
-	devDefinitionIdx := getDocIdx(doc.Content, "dev")
-	if devDefinitionIdx != -1 {
-		contentCopy = append(contentCopy, doc.Content[devDefinitionIdx], doc.Content[devDefinitionIdx+1])
-		nodes = append(nodes, devDefinitionIdx, devDefinitionIdx+1)
-	} else {
-		whereToInject := getDocIdxWithPrior(contentCopy, "dependencies")
-		footComment := fmt.Sprintf("%s\n%s", devHeadComment, devExample)
-		if dependenciesDefinitionIdx == -1 {
-			footComment = "\n" + footComment
-		}
-		if contentCopy[whereToInject].FootComment == "" {
-			contentCopy[whereToInject].FootComment = footComment
-		} else {
-			contentCopy[whereToInject].FootComment += footComment
-		}
-	}
-
-	// We need to inject all the other fields remaining
-	if len(doc.Content) != len(contentCopy) {
-		for idx := range doc.Content {
-			found := false
-			for _, copyIdx := range nodes {
-				if copyIdx == idx {
-					found = true
-					break
-				}
-			}
-			if found {
-				continue
-			}
-			contentCopy = append(contentCopy, doc.Content[idx])
-		}
-	}
-	doc.Content = contentCopy
-}
-
-func getDocIdxWithPrior(contents []*yaml3.Node, value string) int {
-	for idx, node := range contents {
-		if node.Value == value {
-			return idx
-		}
-	}
-	for idx, val := range priorityOrder {
-		if val == value {
-			return getDocIdx(contents, priorityOrder[idx+1])
-		}
-	}
-	return -1
-}
-
-func getDocIdx(contents []*yaml3.Node, value string) int {
-	for idx, node := range contents {
-		if node.Value == value {
-			return idx
-		}
-	}
-	return -1
-}
-
-func addEmptyLineBetweenSections(out []byte) []byte {
-	prevLineCommented := false
-	newYaml := ""
-	for _, line := range strings.Split(string(out), "\n") {
-		isLineCommented := strings.HasPrefix(strings.TrimSpace(line), "#")
-		if !prevLineCommented && isLineCommented {
-			newYaml += "\n"
-		}
-		newYaml += line + "\n"
-		prevLineCommented = isLineCommented
-	}
-	return []byte(newYaml)
-}
-
-// IsDeployDefault returns true if the command is empty or if it has the default one
-func (m *Manifest) IsDeployDefault() bool {
-	if m.Deploy == nil {
-		return true
-	}
-	if len(m.Deploy.Commands) == 1 && m.Deploy.Commands[0].Command == FakeCommand {
-		return true
-	}
-	return false
-}
-
 // HasDependencies returns true if the manifest has dependencies
 func (m *Manifest) HasDependencies() bool {
 	if m.Dependencies == nil {
@@ -1196,7 +964,7 @@ func (m *Manifest) HasDeploySection() bool {
 //     We use GetWorkdirFromManifestPath because it takes care of the case of .okteto directory
 //   - If there is any compose info, we should use the directory where the first compose is located.
 //     We use GetWorkdirFromManifestPath because it takes care of the case of .okteto directory
-//   - If none of the other condition is met, we just use the current directory
+//   - If none of the other conditions is met, we just use the current directory
 func getBuildContextForComposeWithVolumeMounts(m *Manifest) (string, error) {
 	context, err := filepath.Abs(".")
 	if err != nil {
@@ -1289,7 +1057,7 @@ func (m *Manifest) ValidateForCLIOnly() error {
 	return nil
 }
 
-// IsEmpty returns true if the manifest is empty
+// IsEmpty returns true if the divert section is empty
 func (d *DivertDeploy) IsEmpty() bool {
 	return d == nil ||
 		d.Driver == "" &&

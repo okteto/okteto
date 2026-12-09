@@ -14,27 +14,33 @@
 package pipeline
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"os"
 	"testing"
 	"time"
 
-	"github.com/go-git/go-git/v6"
-	"github.com/go-git/go-git/v6/config"
+	"github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/config"
 	"github.com/okteto/okteto/internal/test"
 	"github.com/okteto/okteto/internal/test/client"
 	"github.com/okteto/okteto/pkg/analytics"
 	"github.com/okteto/okteto/pkg/cmd/pipeline"
 	"github.com/okteto/okteto/pkg/constants"
+	oktetoLog "github.com/okteto/okteto/pkg/log"
 	"github.com/okteto/okteto/pkg/model/utils"
 	"github.com/okteto/okteto/pkg/okteto"
 	"github.com/okteto/okteto/pkg/types"
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	apiv1 "k8s.io/api/core/v1"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 )
 
 func Test_getRepositoryURL(t *testing.T) {
@@ -88,7 +94,7 @@ func Test_getRepositoryURL(t *testing.T) {
 
 			if _, err := utils.GetRepositoryURL(dir); err == nil {
 
-				t.Fatal("expected error when there's no github repo")
+				t.Fatal("expected error when there's no git repo")
 			}
 
 			r, err := git.PlainInit(dir, false)
@@ -117,7 +123,7 @@ func Test_getRepositoryURL(t *testing.T) {
 			}
 
 			if url != tt.expect {
-				t.Errorf("expected '%s', got '%s", tt.expect, url)
+				t.Errorf("expected '%s', got '%s'", tt.expect, url)
 			}
 		})
 	}
@@ -193,16 +199,16 @@ func TestCheckAllResourcesRunning(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			result, err := CheckAllResourcesRunning(tt.name, tt.resourceStatus)
 			if tt.expectError && err == nil || !tt.expectError && err != nil {
-				t.Errorf("expected error '%t', got '%v", tt.expectError, err)
+				t.Errorf("expected error '%t', got '%v'", tt.expectError, err)
 			}
 			if tt.expectResult != result {
-				t.Errorf("expected result '%t', got '%t", tt.expectResult, result)
+				t.Errorf("expected result '%t', got '%t'", tt.expectResult, result)
 			}
 		})
 	}
 }
 
-func TestDeployPipelineSuccesful(t *testing.T) {
+func TestDeployPipelineSuccessful(t *testing.T) {
 	ctx := context.Background()
 	okteto.CurrentStore = &okteto.ContextStore{
 		CurrentContext: "test",
@@ -232,7 +238,39 @@ func TestDeployPipelineSuccesful(t *testing.T) {
 	assert.NoError(t, err)
 }
 
-func TestDeployPipelineSuccesfulWithWait(t *testing.T) {
+func TestDeployPipelineDoesNotLogTheRepositoryUserInfo(t *testing.T) {
+	out := &bytes.Buffer{}
+	oktetoLog.Init(logrus.InfoLevel)
+	oktetoLog.SetOutputFormat(oktetoLog.PlainFormat)
+	oktetoLog.SetOutput(out)
+	t.Cleanup(func() { oktetoLog.Init(logrus.InfoLevel) })
+	okteto.CurrentStore = &okteto.ContextStore{
+		CurrentContext: "test",
+		Contexts: map[string]*okteto.Context{
+			"test": {},
+		},
+	}
+	pc := &Command{
+		okClient: &client.FakeOktetoClient{
+			PipelineClient: client.NewFakePipelineClient(&client.FakePipelineResponses{
+				DeployResponse: &types.GitDeployResponse{Action: &types.Action{ID: "test", Name: "test"}},
+			}),
+		},
+		k8sClientProvider: test.NewFakeK8sProvider(),
+	}
+	opts := &DeployOptions{
+		Repository: "https://user:abc123@gitlab.example.com/group/repo.git",
+		Name:       "test",
+	}
+
+	err := pc.ExecuteDeployPipeline(context.Background(), opts)
+
+	require.NoError(t, err)
+	require.Contains(t, out.String(), "repository=https://gitlab.example.com/group/repo")
+	require.NotContains(t, out.String(), "abc123")
+}
+
+func TestDeployPipelineSuccessfulWithWait(t *testing.T) {
 	ctx := context.Background()
 	okteto.CurrentStore = &okteto.ContextStore{
 		CurrentContext: "test",
@@ -280,6 +318,101 @@ func TestDeployPipelineSuccesfulWithWait(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+func newWaitTestCommand(resources map[string]string, objects ...runtime.Object) *Command {
+	okteto.CurrentStore = &okteto.ContextStore{
+		CurrentContext: "test",
+		Contexts: map[string]*okteto.Context{
+			"test": {},
+		},
+	}
+	response := &client.FakePipelineResponses{
+		DeployResponse: &types.GitDeployResponse{
+			Action: &types.Action{
+				ID:   "test",
+				Name: "test",
+			},
+		},
+		ResourcesMap: resources,
+	}
+	return &Command{
+		okClient: &client.FakeOktetoClient{
+			PipelineClient: client.NewFakePipelineClient(response),
+			StreamClient:   client.NewFakeStreamClient(&client.FakeStreamResponse{}),
+		},
+		k8sClientProvider: test.NewFakeK8sProvider(objects...),
+	}
+}
+
+func TestDeployPipelineWithWaitChecksResources(t *testing.T) {
+	pc := newWaitTestCommand(map[string]string{"svc": okteto.ErrorStatus})
+	opts := &DeployOptions{
+		Repository: "https://test",
+		Name:       "test",
+		Namespace:  "test",
+		Wait:       true,
+		Timeout:    2 * time.Second,
+	}
+
+	err := pc.ExecuteDeployPipeline(context.Background(), opts)
+
+	require.ErrorContains(t, err, "repository 'test' deployed with errors")
+}
+
+func inProgressPipelineConfigMap() *apiv1.ConfigMap {
+	return &apiv1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      pipeline.TranslatePipelineName("test"),
+			Namespace: "test",
+		},
+		Data: map[string]string{
+			"status":     pipeline.ProgressingStatus,
+			"actionLock": "lock",
+			"actionName": "not-cli",
+		},
+	}
+}
+
+func TestDeployPipelineWaitingForExistingActionChecksResources(t *testing.T) {
+	pc := newWaitTestCommand(map[string]string{"svc": okteto.ErrorStatus}, inProgressPipelineConfigMap())
+	opts := &DeployOptions{
+		Repository:   "https://test",
+		Name:         "test",
+		Namespace:    "test",
+		SkipIfExists: true,
+		Wait:         true,
+		Timeout:      2 * time.Second,
+	}
+
+	err := pc.ExecuteDeployPipeline(context.Background(), opts)
+
+	require.ErrorContains(t, err, "repository 'test' deployed with errors")
+}
+
+func TestDeployPipelineWithWaitDoesNotExportDependencyEnvs(t *testing.T) {
+	t.Setenv("OKTETO_DEPENDENCY_TEST_VARIABLE_PASSWORD", "")
+	encoded := base64.StdEncoding.EncodeToString([]byte(`{"PASSWORD":"secret"}`))
+	cmap := &apiv1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      pipeline.TranslatePipelineName("test"),
+			Namespace: "test",
+		},
+		Data: map[string]string{constants.OktetoDependencyEnvsKey: encoded},
+	}
+	pc := newWaitTestCommand(map[string]string{"svc": okteto.RunningStatus}, cmap)
+	opts := &DeployOptions{
+		Repository: "https://test",
+		Name:       "test",
+		Namespace:  "test",
+		Wait:       true,
+		Timeout:    2 * time.Second,
+	}
+
+	err := pc.ExecuteDeployPipeline(context.Background(), opts)
+
+	require.NoError(t, err)
+	require.Empty(t, os.Getenv("OKTETO_DEPENDENCY_TEST_VARIABLE_PASSWORD"))
+}
+
 func TestDeployWithError(t *testing.T) {
 	ctx := context.Background()
 	okteto.CurrentStore = &okteto.ContextStore{
@@ -306,7 +439,7 @@ func TestDeployWithError(t *testing.T) {
 	assert.ErrorIs(t, err, deployErr)
 }
 
-func TestDeployPipelineSuccesfulWithWaitStreamError(t *testing.T) {
+func TestDeployPipelineSuccessfulWithWaitStreamError(t *testing.T) {
 	ctx := context.Background()
 	okteto.CurrentStore = &okteto.ContextStore{
 		CurrentContext: "test",
@@ -426,7 +559,7 @@ func Test_DeployPipelineWithReuseParamsSuccess(t *testing.T) {
 	}, fakePipelineDeployResponses.DeployOpts)
 }
 
-func Test_DeployPipelineWithSkipIfExist(t *testing.T) {
+func Test_DeployPipelineWithSkipIfExists(t *testing.T) {
 	okteto.CurrentStore = &okteto.ContextStore{
 		CurrentContext: "test",
 		Contexts: map[string]*okteto.Context{
@@ -474,7 +607,7 @@ func Test_DeployPipelineWithSkipIfExist(t *testing.T) {
 			},
 		},
 		{
-			name: "skip because deployed status",
+			name: "skip because progressing status",
 			cmd: &Command{
 				okClient: &client.FakeOktetoClient{
 					PipelineClient: client.NewFakePipelineClient(
@@ -518,7 +651,7 @@ func Test_DeployPipelineWithSkipIfExist(t *testing.T) {
 	}
 }
 
-func Test_DeployPipelineWithSkipIfExistAndWait(t *testing.T) {
+func Test_DeployPipelineWithSkipIfExistsAndWait(t *testing.T) {
 	okteto.CurrentStore = &okteto.ContextStore{
 		CurrentContext: "test",
 		Contexts: map[string]*okteto.Context{
@@ -659,111 +792,6 @@ func Test_DeployPipelineWithSkipIfExistAndWait(t *testing.T) {
 			err := tt.cmd.ExecuteDeployPipeline(ctx, tt.opts)
 			require.NoError(t, err)
 			require.Zero(t, fakePipelineClientResponses.CallCount)
-		})
-	}
-}
-
-type fakeEnvSetter struct {
-	envs map[string]string
-	err  error
-}
-
-func (e *fakeEnvSetter) Set(name, value string) error {
-	if e.err != nil {
-		return e.err
-	}
-	if e.envs == nil {
-		e.envs = make(map[string]string)
-	}
-	e.envs[name] = value
-	return nil
-}
-
-func TestSetEnvsFromDependencyNoError(t *testing.T) {
-	var tests = []struct {
-		envSetter       fakeEnvSetter
-		cmap            *v1.ConfigMap
-		expectedEnvsSet map[string]string
-		name            string
-		expectedErr     bool
-	}{
-		{
-			name:            "nil cmap",
-			envSetter:       fakeEnvSetter{},
-			expectedErr:     false,
-			expectedEnvsSet: nil,
-		},
-		{
-			name:      "configmap has no dependency envs",
-			envSetter: fakeEnvSetter{},
-			cmap: &v1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "test-configmap",
-				},
-				Data: map[string]string{
-					"variables": "eyJURVNUU0VURU5WU0ZST01ERVBFTl9PTkUiOiJhbiBlbnYgdmFsdWUiLCJURVNUU0VURU5WU0ZST01ERVBFTl9UV08iOiJhbm90aGVyIGVudiB2YWx1ZSJ9",
-				},
-			},
-			expectedErr:     false,
-			expectedEnvsSet: nil,
-		},
-		{
-			name:      "configmap has dependency envs",
-			envSetter: fakeEnvSetter{},
-			cmap: &v1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "test-configmap",
-				},
-				Data: map[string]string{
-					constants.OktetoDependencyEnvsKey: "eyJURVNUU0VURU5WU0ZST01ERVBFTl9PTkUiOiJhbiBlbnYgdmFsdWUiLCJURVNUU0VURU5WU0ZST01ERVBFTl9UV08iOiJhbm90aGVyIGVudiB2YWx1ZSJ9",
-				},
-			},
-			expectedErr: false,
-			expectedEnvsSet: map[string]string{
-				"OKTETO_DEPENDENCY_TEST_CONFIGMAP_VARIABLE_TESTSETENVSFROMDEPEN_ONE": "an env value",
-				"OKTETO_DEPENDENCY_TEST_CONFIGMAP_VARIABLE_TESTSETENVSFROMDEPEN_TWO": "another env value",
-			},
-		},
-		{
-			name:      "okteto git configmap has dependency envs",
-			envSetter: fakeEnvSetter{},
-			cmap: &v1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "okteto-git-test-configmap",
-				},
-				Data: map[string]string{
-					constants.OktetoDependencyEnvsKey: "eyJURVNUU0VURU5WU0ZST01ERVBFTl9PTkUiOiJhbiBlbnYgdmFsdWUiLCJURVNUU0VURU5WU0ZST01ERVBFTl9UV08iOiJhbm90aGVyIGVudiB2YWx1ZSJ9",
-				},
-			},
-			expectedErr: false,
-			expectedEnvsSet: map[string]string{
-				"OKTETO_DEPENDENCY_TEST_CONFIGMAP_VARIABLE_TESTSETENVSFROMDEPEN_ONE": "an env value",
-				"OKTETO_DEPENDENCY_TEST_CONFIGMAP_VARIABLE_TESTSETENVSFROMDEPEN_TWO": "another env value",
-			},
-		},
-		{
-			name: "configmap has dependency envs - return err",
-			envSetter: fakeEnvSetter{
-				err: assert.AnError,
-			},
-			cmap: &v1.ConfigMap{
-				ObjectMeta: metav1.ObjectMeta{
-					Name: "test-configmap",
-				},
-				Data: map[string]string{
-					constants.OktetoDependencyEnvsKey: "eyJURVNUU0VURU5WU0ZST01ERVBFTl9PTkUiOiJhbiBlbnYgdmFsdWUiLCJURVNUU0VURU5WU0ZST01ERVBFTl9UV08iOiJhbm90aGVyIGVudiB2YWx1ZSJ9",
-				},
-			},
-			expectedErr:     true,
-			expectedEnvsSet: nil,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			err := setEnvsFromDependency(tt.cmap, tt.envSetter.Set)
-			require.Truef(t, tt.expectedErr == (err != nil), "unexpected error")
-			require.Equal(t, tt.expectedEnvsSet, tt.envSetter.envs)
 		})
 	}
 }
@@ -1040,4 +1068,94 @@ func TestExecuteDeployPipeline_AnalyticsFallbackWhenEnvUnset(t *testing.T) {
 	require.NotEmpty(t, tracker.captured.WorkflowID)
 	require.Empty(t, tracker.captured.ParentWorkflowID)
 	require.Equal(t, "git_url", tracker.captured.DeployType)
+}
+
+func existingDeployConfigMap(status string) *apiv1.ConfigMap {
+	return &apiv1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      pipeline.TranslatePipelineName("test"),
+			Namespace: "test",
+		},
+		Data: map[string]string{"status": status},
+	}
+}
+
+func waitForExistingDeployWith(t *testing.T, status string, resources map[string]string) error {
+	t.Helper()
+	previous := existingDeployPollInterval
+	existingDeployPollInterval = 10 * time.Millisecond
+	t.Cleanup(func() { existingDeployPollInterval = previous })
+	pc := newWaitTestCommand(resources, existingDeployConfigMap(status))
+	c, _, err := pc.k8sClientProvider.Provide(nil)
+	require.NoError(t, err)
+	opts := &DeployOptions{Name: "test", Namespace: "test", Timeout: 2 * time.Second}
+
+	return pc.waitForExistingDeploy(context.Background(), c, pipeline.TranslatePipelineName("test"), opts)
+}
+
+func TestWaitForExistingDeployFailsWhenThePipelineFails(t *testing.T) {
+	err := waitForExistingDeployWith(t, pipeline.ErrorStatus, map[string]string{"svc": okteto.RunningStatus})
+
+	require.EqualError(t, err, "repository 'test' failed to deploy")
+}
+
+func TestWaitForExistingDeployChecksResources(t *testing.T) {
+	err := waitForExistingDeployWith(t, pipeline.DeployedStatus, map[string]string{"svc": okteto.ErrorStatus})
+
+	require.ErrorContains(t, err, "repository 'test' deployed with errors")
+}
+
+func TestWaitForExistingDeployTimesOut(t *testing.T) {
+	err := waitForExistingDeployWith(t, pipeline.ProgressingStatus, map[string]string{"svc": okteto.RunningStatus})
+
+	require.EqualError(t, err, "timed out waiting for repository 'test' to be deployed")
+}
+
+func TestWaitForExistingDeployHealthCheckGetsTheTimeLeft(t *testing.T) {
+	// the deploy is found finished after a poll interval, and its resources never get running
+	pc := newWaitTestCommand(map[string]string{"svc": okteto.ProgressingStatus}, existingDeployConfigMap(pipeline.DeployedStatus))
+	c, _, err := pc.k8sClientProvider.Provide(nil)
+	require.NoError(t, err)
+	opts := &DeployOptions{Name: "test", Namespace: "test", Timeout: 1500 * time.Millisecond}
+	start := time.Now()
+
+	err = pc.waitForExistingDeploy(context.Background(), c, pipeline.TranslatePipelineName("test"), opts)
+
+	require.ErrorContains(t, err, "deploy didn't finish")
+	// with the whole timeout again for the health check, it would take a poll interval more
+	require.Less(t, time.Since(start), 2*time.Second)
+}
+
+func TestDeployPipelineSendsTheScheduleToTheOutput(t *testing.T) {
+	out := &recordingDeployOutput{}
+	pc := newWaitTestCommand(map[string]string{})
+	opts := &DeployOptions{Repository: "https://test", Name: "test", Namespace: "test", Output: out}
+
+	require.NoError(t, pc.ExecuteDeployPipeline(context.Background(), opts))
+
+	require.Equal(t, []string{
+		"spinner: Deploying repository 'test'...",
+		"success: Repository 'test' scheduled for deployment",
+	}, out.recorded())
+}
+
+func TestDeployPipelineSendsTheDeployAndItsLogsToTheOutput(t *testing.T) {
+	out := &recordingDeployOutput{}
+	pc := newWaitTestCommand(map[string]string{"svc": okteto.RunningStatus})
+	pc.okClient.(*client.FakeOktetoClient).StreamClient = client.NewFakeStreamClient(&client.FakeStreamResponse{Lines: []string{"creating tables"}})
+	opts := &DeployOptions{Repository: "https://test", Name: "test", Namespace: "test", Wait: true, Timeout: 2 * time.Second, Output: out}
+
+	require.NoError(t, pc.ExecuteDeployPipeline(context.Background(), opts))
+
+	// the logs are streamed while the health check runs, so they can come before or after its message
+	recorded := out.recorded()
+	require.ElementsMatch(t, []string{
+		"spinner: Deploying repository 'test'...",
+		"spinner: Waiting for repository 'test' to be deployed...",
+		"creating tables",
+		"spinner: Waiting for containers to be healthy...",
+		"success: Repository 'test' successfully deployed",
+	}, recorded)
+	require.Equal(t, []string{"spinner: Deploying repository 'test'...", "spinner: Waiting for repository 'test' to be deployed..."}, recorded[:2])
+	require.Equal(t, "success: Repository 'test' successfully deployed", recorded[len(recorded)-1])
 }

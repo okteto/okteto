@@ -14,14 +14,108 @@
 package deployable
 
 import (
+	"bytes"
 	"context"
+	"os"
 	"testing"
 
+	oktetoLog "github.com/okteto/okteto/pkg/log"
 	"github.com/okteto/okteto/pkg/model"
 	"github.com/okteto/okteto/pkg/okteto"
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
+
+// printingExecutor prints its output through the okteto logger, as the real
+// executor does with the output of the commands
+type printingExecutor struct {
+	output string
+}
+
+func (e printingExecutor) Execute(_ model.DeployCommand, _ []string) error {
+	oktetoLog.Println(e.output)
+	return nil
+}
+
+func (printingExecutor) CleanUp(_ error) {}
+
+// linePrintingExecutor logs each line of the output on its own, as the
+// executors do with the output of the commands
+type linePrintingExecutor struct {
+	lines []string
+}
+
+func (e linePrintingExecutor) Execute(_ model.DeployCommand, _ []string) error {
+	for _, line := range e.lines {
+		oktetoLog.Println(line)
+	}
+	return nil
+}
+
+func (linePrintingExecutor) CleanUp(_ error) {}
+
+// captureLogOutput sends the okteto logger output to the returned buffer, with
+// masking disabled, until the test finishes
+func captureLogOutput(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	out := &bytes.Buffer{}
+	oktetoLog.Init(logrus.InfoLevel)
+	oktetoLog.DisableMasking()
+	oktetoLog.SetOutputFormat(oktetoLog.PlainFormat)
+	oktetoLog.SetOutput(out)
+	t.Cleanup(func() {
+		oktetoLog.DisableMasking()
+		oktetoLog.Init(logrus.InfoLevel)
+	})
+	return out
+}
+
+func TestRunDestroyMasksCommandOutput(t *testing.T) {
+	setFakeOktetoContext(t)
+	out := captureLogOutput(t)
+	// Added before the runner enables masking, like a destroy that already
+	// enabled it before the platform values were added
+	oktetoLog.AddMaskedWord("platform-secret")
+
+	runner := &DestroyRunner{
+		Executor: printingExecutor{output: "token: platform-secret"},
+	}
+	err := runner.RunDestroy(context.Background(), DestroyParameters{
+		Deployable: Entity{
+			Commands: []model.DeployCommand{{Name: "print", Command: "print"}},
+		},
+	})
+
+	require.NoError(t, err)
+	assert.Contains(t, out.String(), "token: ***")
+	assert.NotContains(t, out.String(), "platform-secret")
+}
+
+func TestRunDestroyMasksContextValues(t *testing.T) {
+	setFakeOktetoContext(t)
+	okteto.GetContext().Token = "context-value-0123"
+	okteto.GetContext().Cfg = &clientcmdapi.Config{
+		AuthInfos: map[string]*clientcmdapi.AuthInfo{"test": {Token: "cluster-value-4567"}},
+	}
+	out := captureLogOutput(t)
+
+	runner := &DestroyRunner{
+		Executor: printingExecutor{output: "values: context-value-0123 cluster-value-4567"},
+	}
+	// a canceled context keeps the platform environment request off the network
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := runner.RunDestroy(ctx, DestroyParameters{
+		Deployable: Entity{
+			Commands: []model.DeployCommand{{Name: "print", Command: "print"}},
+		},
+	})
+
+	require.NoError(t, err)
+	assert.Contains(t, out.String(), "values: *** ***")
+}
 
 type fakeDestroyExecutor struct {
 	err      error
@@ -192,4 +286,41 @@ func TestCleanUp(t *testing.T) {
 	runner.CleanUp(nil)
 
 	require.True(t, executor.cleaned)
+}
+
+func TestRunDestroyAddsCatalogSecretVariablesAfterTheVariables(t *testing.T) {
+	setFakeOktetoContext(t)
+	exec := &fakeDestroyExecutor{}
+	runner := &DestroyRunner{Executor: exec}
+
+	err := runner.RunDestroy(context.Background(), DestroyParameters{
+		Variables:              []string{"CATALOG_TEST_TOKEN=from-var"},
+		CatalogSecretVariables: []string{"CATALOG_TEST_TOKEN=secret-value"},
+		Deployable: Entity{
+			Commands: []model.DeployCommand{{Name: "destroy", Command: "destroy"}},
+		},
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, [][]string{{"CATALOG_TEST_TOKEN=from-var", "CATALOG_TEST_TOKEN=secret-value"}}, exec.envs)
+	assert.Empty(t, os.Getenv("CATALOG_TEST_TOKEN"))
+}
+
+func TestRunDestroyMasksShortCatalogSecretValues(t *testing.T) {
+	setFakeOktetoContext(t)
+	out := captureLogOutput(t)
+	runner := &DestroyRunner{
+		Executor: printingExecutor{output: "pin: 1234"},
+	}
+
+	err := runner.RunDestroy(context.Background(), DestroyParameters{
+		CatalogSecretVariables: []string{"PIN=1234"},
+		Deployable: Entity{
+			Commands: []model.DeployCommand{{Name: "print", Command: "print"}},
+		},
+	})
+
+	require.NoError(t, err)
+	assert.Contains(t, out.String(), "pin: ***")
+	assert.NotContains(t, out.String(), "1234")
 }

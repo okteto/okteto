@@ -17,10 +17,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -30,6 +33,7 @@ import (
 	pipelineCMD "github.com/okteto/okteto/cmd/pipeline"
 	"github.com/okteto/okteto/cmd/utils"
 	"github.com/okteto/okteto/pkg/analytics"
+	"github.com/okteto/okteto/pkg/catalog"
 	buildCmd "github.com/okteto/okteto/pkg/cmd/build"
 	"github.com/okteto/okteto/pkg/cmd/pipeline"
 	"github.com/okteto/okteto/pkg/cmd/stack"
@@ -49,11 +53,13 @@ import (
 	modelutils "github.com/okteto/okteto/pkg/model/utils"
 	"github.com/okteto/okteto/pkg/okteto"
 	oktetoPath "github.com/okteto/okteto/pkg/path"
+	"github.com/okteto/okteto/pkg/remote"
 	"github.com/okteto/okteto/pkg/repository"
 	"github.com/okteto/okteto/pkg/types"
 	"github.com/okteto/okteto/pkg/validator"
 	"github.com/spf13/afero"
 	"github.com/spf13/cobra"
+	apiv1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 )
@@ -62,6 +68,8 @@ const (
 	succesfullyDeployedmsg = "Development environment '%s' successfully deployed"
 	dependencyEnvVarPrefix = "OKTETO_DEPENDENCY_"
 	deployComposePhaseName = "compose"
+
+	localExecutionDeprecatedWarning = "Local execution is deprecated and will be removed in a future release.\n    Some Okteto features require remote execution and are not supported in local mode.\n    We recommend enabling remote execution for your deploy commands.\n    Learn more: https://www.okteto.com/docs/core/remote-execution"
 )
 
 var (
@@ -74,7 +82,7 @@ type Options struct {
 	// ManifestPathFlag is the option -f as introduced by the user when executing this command.
 	// This is stored at the configmap as filename to redeploy from the ui.
 	ManifestPathFlag string
-	// ManifestPath is the path to the manifest used though the command execution.
+	// ManifestPath is the path to the manifest used through the command execution.
 	// This might change its value during execution
 	ManifestPath          string
 	Name                  string
@@ -90,6 +98,16 @@ type Options struct {
 	RunInRemoteSet        bool
 	Wait                  bool
 	ShowCTA               bool
+
+	// CatalogSecretVariables are the catalog secret variables of the development environment. They are read from the
+	// env before any variable is loaded
+	CatalogSecretVariables catalog.SecretVariables
+	// catalogSecretVariablesToForward are the catalog secret variables remote-run gets the values of. They are empty
+	// when the deploy commands need none
+	catalogSecretVariablesToForward catalog.SecretVariables
+	// GitCredentialsEndpoint is the URL the Git credential helper gets the credentials from that Okteto sets on its
+	// installer. It is read from the env before any variable is loaded
+	GitCredentialsEndpoint string
 }
 
 type builderInterface interface {
@@ -134,7 +152,7 @@ type Command struct {
 	// isWithinPreview reports whether the deploy runs inside a preview environment. It is true when the
 	// preview platform env var is set or when the active namespace is a preview (e.g. after `okteto ns use`).
 	isWithinPreview bool
-	// workflowID correlates the deploy_started and deploy_completed events of this deploy. It is the
+	// workflowID correlates the deploy_started and Deploy events of this deploy. It is the
 	// backend-injected OKTETO_WORKFLOW_ID when present, or a generated UUID otherwise.
 	workflowID string
 	// onCleanUp is a list of functions to be executed when the execution is interrupted. This is a hack
@@ -209,7 +227,8 @@ $ okteto deploy --no-build=true`,
 				return fmt.Errorf("'dependencies' is only supported in contexts that have Okteto installed")
 			}
 
-			if err := validateAndSet(options.Variables, os.Setenv); err != nil {
+			options.GitCredentialsEndpoint = remote.GitCredentialsEndpointFromEnv()
+			if err := readCatalogSecretVariablesAndSetVariables(options, os.Setenv); err != nil {
 				return err
 			}
 
@@ -306,6 +325,7 @@ $ okteto deploy --no-build=true`,
 				defer oktetoLog.StopSpinner()
 
 				c.cleanUp(ctx, oktetoErrors.ErrIntSig)
+				deployable.CleanUpPlatformFiles()
 				return oktetoErrors.ErrIntSig
 			case err := <-exit:
 				return err
@@ -324,13 +344,13 @@ $ okteto deploy --no-build=true`,
 	cmd.Flags().BoolVarP(&options.RunInRemote, "remote", "", false, "run the deploy commands using Remote Execution")
 
 	cmd.Flags().BoolVarP(&options.Wait, "wait", "w", false, "wait until the deployment finishes and pods are healthy")
-	cmd.Flags().DurationVarP(&options.Timeout, "timeout", "t", getDefaultTimeout(), "when using `wait`, the maximum time to wait for the resources of the deployment to be healthy")
+	cmd.Flags().DurationVarP(&options.Timeout, "timeout", "t", getDefaultTimeout(), "the maximum time to wait for each dependency and, when using --wait, for the resources of the deployment to be healthy")
 
 	return cmd
 }
 
 // calculateManifestPathToBeStored calculates the manifest path that has to be stored in the config map for UI operations.
-// It calculates the absolute path from the received path and then, it gets the relative path the top level git dir (repo root)
+// It calculates the absolute path from the received path and then, it gets the relative path to the top level git dir (repo root)
 func (dc *Command) calculateManifestPathToBeStored(topLevelGitDir, manifestPath string) string {
 	absoluteManifestPath, err := filepath.Abs(manifestPath)
 	if err != nil {
@@ -366,6 +386,7 @@ func (dc *Command) Run(ctx context.Context, deployOptions *Options) error {
 	if deployOptions.Manifest.Deploy == nil && !deployOptions.Manifest.HasDependencies() {
 		return oktetoErrors.ErrManifestFoundButNoDeployAndDependenciesCommands
 	}
+	dc.warnIfLocalExecution(deployOptions)
 
 	// We need to create a client that doesn't go through the proxy to create
 	// the configmap without the deployedByLabel
@@ -442,7 +463,7 @@ func (dc *Command) Run(ctx context.Context, deployOptions *Options) error {
 	//   |- dirB
 	//    |- okteto.yml
 	// If the command executed is okteto deploy from "dirB", we should store the manifest path as "dirA/dirB/okteto.yml"
-	// NOTE: This is only stored if ManifestPathFlag (-f options) is passed
+	// NOTE: This is only stored if ManifestPathFlag (-f option) is passed
 	manifestPathForConfigMap := ""
 	if topLevelGitDir != "" && deployOptions.ManifestPathFlag != "" {
 		// If deployOptions.ManifestPath is set, means that we have changed the working directory to the one storing the manifest, so we need to take the absolute path from ManifestPath
@@ -478,15 +499,39 @@ func (dc *Command) Run(ctx context.Context, deployOptions *Options) error {
 
 	os.Setenv(constants.OktetoNameEnvVar, deployOptions.Name)
 
-	if err := dc.deployDependencies(ctx, deployOptions); err != nil {
+	if err := checkCatalogSecretVariables(deployOptions); err != nil {
 		if errStatus := dc.CfgMapHandler.UpdateConfigMap(ctx, cfg, data, err); errStatus != nil {
 			return errStatus
 		}
 		return err
 	}
 
+	// on Ctrl+C the deploy command doesn't wait for Run: while the dependencies run, the interruption is recorded
+	// so that the deploy doesn't stay in progress. After them, an interruption is handled as before dependencies
+	// were deployed in parallel
+	dependenciesRunning := &atomic.Bool{}
+	if deployOptions.Manifest.HasDependencies() {
+		dependenciesRunning.Store(true)
+		dc.onCleanUp = append(dc.onCleanUp, dc.recordInterruption(cfg, *data, dependenciesRunning))
+	}
+
+	// when they fail or are interrupted, the interruption is still recorded: the deploy command can exit before
+	// the error is written below
+	if err := dc.deployDependencies(ctx, deployOptions); err != nil {
+		if errStatus := dc.CfgMapHandler.UpdateConfigMap(ctx, cfg, data, err); errStatus != nil {
+			return errStatus
+		}
+		return err
+	}
+	dependenciesRunning.Store(false)
+
 	if deployOptions.Manifest.Deploy == nil {
-		return nil
+		// a manifest with only dependencies is deployed when all of them are
+		oktetoLog.SetStage("done")
+		oktetoLog.AddToBuffer(oktetoLog.InfoLevel, "EOF")
+		oktetoLog.SetStage("")
+		data.Status = pipeline.DeployedStatus
+		return dc.CfgMapHandler.UpdateConfigMap(ctx, cfg, data, nil)
 	}
 
 	if err := buildImages(ctx, dc.Builder, dc.CfgMapHandler, deployOptions); err != nil {
@@ -523,7 +568,8 @@ func (dc *Command) Run(ctx context.Context, deployOptions *Options) error {
 		oktetoLog.SetStage("")
 		hasDeployed, err := pipeline.HasDeployedSomething(ctx, deployOptions.Name, okteto.GetContext().Namespace, c)
 		if err != nil {
-			return err
+			// the deploy commands ran: the error is recorded so that the deploy doesn't stay in progress
+			return dc.CfgMapHandler.UpdateConfigMap(ctx, cfg, data, err)
 		}
 		if hasDeployed {
 			if deployOptions.Wait {
@@ -557,6 +603,31 @@ func (dc *Command) Run(ctx context.Context, deployOptions *Options) error {
 	}
 
 	return err
+}
+
+// readCatalogSecretVariablesAndSetVariables reads the catalog secret variables the backend sets on the installer job,
+// and then sets the --var variables as env vars, as any of them can hold a variable with the same name. It has to run
+// before the context is loaded, which sets .env files and Okteto Variables as env vars, and before stored variables
+// are loaded
+func readCatalogSecretVariablesAndSetVariables(options *Options, setEnv func(key, value string) error) error {
+	options.CatalogSecretVariables = catalog.SecretVariablesFromEnv()
+	return validateAndSet(options.Variables, setEnv)
+}
+
+// checkCatalogSecretVariables checks the catalog secret variables before any deploy command runs, and keeps the ones
+// remote-run has to get the values of. A manifest without deploy commands needs none
+func checkCatalogSecretVariables(opts *Options) error {
+	if opts.Manifest.Deploy == nil || len(opts.Manifest.Deploy.Commands) == 0 {
+		return nil
+	}
+	secretVariables, err := catalog.CheckSecretVariables(opts.CatalogSecretVariables, catalog.DeployPhase, func() bool {
+		return ShouldRunInRemote(opts)
+	})
+	if err != nil {
+		return err
+	}
+	opts.catalogSecretVariablesToForward = secretVariables
+	return nil
 }
 
 func (dc *Command) deploy(ctx context.Context, deployOptions *Options, cwd string, c kubernetes.Interface) error {
@@ -687,14 +758,23 @@ func ShouldRunInRemote(opts *Options) bool {
 		}
 	}
 
-	if opts.Manifest != nil && opts.Manifest.Deploy != nil && (len(opts.Manifest.Deploy.Commands) > 0 || opts.Manifest.Deploy.Divert != nil || len(opts.Manifest.External) > 0) {
-		oktetoLog.Information("Okteto recommends that you enable remote execution for your deploy commands.\n    More information available here: https://www.okteto.com/docs/core/remote-execution")
-	}
 	return false
 }
 
+// warnIfLocalExecution warns that local execution is deprecated when the deploy runs its commands locally. It is
+// logged once, when the manifest is loaded, as ShouldRunInRemote is called several times along the deploy. A deploy
+// run by a command of a remote execution, such as "okteto deploy --remote=false", already runs remotely
+func (dc *Command) warnIfLocalExecution(opts *Options) {
+	if dc.IsRemote || opts.Manifest.Deploy == nil || ShouldRunInRemote(opts) {
+		return
+	}
+	if len(opts.Manifest.Deploy.Commands) > 0 || opts.Manifest.Deploy.Divert != nil || len(opts.Manifest.External) > 0 {
+		oktetoLog.Warning(localExecutionDeprecatedWarning)
+	}
+}
+
 // GetDeployer returns a remote or a local deployer
-// k8sProvider, kubeconfig and portGetter should not be nil values
+// k8sProvider should not be nil
 func GetDeployer(ctx context.Context,
 	opts *Options,
 	buildEnvVarsGetter buildEnvVarsGetter,
@@ -740,7 +820,7 @@ func GetDeployer(ctx context.Context,
 	return newLocalDeployer(runner), nil
 }
 
-// isRemoteDeployer should be considered remote when flag RunInRemote is active OR deploy.image is fulfilled OR remote flag in manifest is set
+// isRemoteDeployer should be considered remote when flag RunInRemote is active OR deploy.image is set OR remote flag in manifest is set
 func isRemoteDeployer(runInRemoteFlag bool, deployImage string, manifestRemoteFlag bool) bool {
 	return runInRemoteFlag || deployImage != "" || manifestRemoteFlag
 }
@@ -775,7 +855,7 @@ func deployRepoURL(manifestPath string) string {
 	return repoURL
 }
 
-// resolveIsRedeploy determines whether this deploy is a redeploy of an existing development
+// resolveIsRedeploy determines whether this deploy is a redeploy of an existing development environment
 func resolveIsRedeploy(ctx context.Context, name, namespace string, c kubernetes.Interface) bool {
 	if _, ok := os.LookupEnv(constants.OktetoIsRedeployEnvVar); ok {
 		return env.LoadBoolean(constants.OktetoIsRedeployEnvVar)
@@ -783,64 +863,81 @@ func resolveIsRedeploy(ctx context.Context, name, namespace string, c kubernetes
 	return pipeline.IsDeployed(ctx, name, namespace, c)
 }
 
-// deployDependencies deploy the dependencies in the manifest
+// deployDependencies deploys the dependencies of the manifest following their depends_on graph, and prints their
+// output under the dependencies stage. It returns when the dependencies the deploy waits for have been deployed
+// and the rest have been scheduled, or after a failure once the running ones have finished
 func (dc *Command) deployDependencies(ctx context.Context, deployOptions *Options) error {
-	if len(deployOptions.Manifest.Dependencies) > 0 && !okteto.GetContext().IsOkteto {
+	section := deployOptions.Manifest.Dependencies
+	if len(section) == 0 {
+		oktetoLog.SetStage("")
+		return nil
+	}
+	if !okteto.GetContext().IsOkteto {
 		return errDepenNotAvailableInVanilla
 	}
+	oktetoLog.SetStage(dependenciesStage)
+	oktetoLog.Information(dependenciesStage)
 
 	// parentWorkflowID correlates all the dependencies deployed by this deploy operation
 	// with their parent. It is sent to the backend on each dependency deploy.
 	parentWorkflowID := uuid.New().String()
+	runner := newPipelineDependencyRunner(dc.PipelineCMD, dc.dependencyEnvVars, section, deployOptions, okteto.GetContext().Namespace, parentWorkflowID)
+	scheduler := newDependencyScheduler(section, runner)
+	scheduler.Start(ctx)
+	if err := scheduler.Wait(); err != nil {
+		return err
+	}
 
-	for depName, dep := range deployOptions.Manifest.Dependencies {
-		oktetoLog.Information("Deploying dependency  '%s'", depName)
-		oktetoLog.SetStage(fmt.Sprintf("Deploying dependency %s", depName))
-		if err := validator.CheckReservedVarName(dep.Variables); err != nil {
-			return err
-		}
-
-		dep.Variables = append(dep.Variables, env.Var{
-			Name:  "OKTETO_ORIGIN",
-			Value: "okteto-deploy",
-		})
-
-		err := dep.ExpandVars(deployOptions.Variables)
-		if err != nil {
-			return fmt.Errorf("could not expand variables in dependencies: %w", err)
-		}
-		pipOpts := &pipelineCMD.DeployOptions{
-			Name:             depName,
-			Repository:       dep.Repository,
-			Branch:           dep.Branch,
-			File:             dep.ManifestPath,
-			Variables:        model.SerializeEnvironmentVars(dep.Variables),
-			Wait:             dep.Wait,
-			Timeout:          dep.GetTimeout(deployOptions.Timeout),
-			SkipIfExists:     !deployOptions.Dependencies,
-			Namespace:        okteto.GetContext().Namespace,
-			IsDependency:     true,
-			ParentWorkflowID: parentWorkflowID,
-		}
-
-		if err := dc.PipelineCMD.ExecuteDeployPipeline(ctx, pipOpts); err != nil {
-			return err
-		}
-		if dep.Wait {
-			depBuildEnvs, err := dc.CfgMapHandler.GetDependencyBuildEnvVars(ctx, depName, deployOptions.Namespace)
-			if err != nil {
-				return fmt.Errorf("could not get dependency build env vars: %w", err)
-			}
-			for key, val := range depBuildEnvs {
-				if err := os.Setenv(key, val); err != nil {
-					return fmt.Errorf("could not set dependency env var %s: %w", key, err)
-				}
-			}
-		}
-		oktetoLog.SetStage("")
+	if err := dc.exportDependencyEnvVars(ctx, slices.Sorted(maps.Keys(mainDeployPredecessors(section))), deployOptions.Namespace); err != nil {
+		return err
 	}
 	oktetoLog.SetStage("")
 	return nil
+}
+
+// recordInterruption returns a clean up function that marks the deploy as failed with the interruption, while the
+// dependencies are running
+func (dc *Command) recordInterruption(cfg *apiv1.ConfigMap, data pipeline.CfgData, dependenciesRunning *atomic.Bool) cleanUpFunc {
+	return func(ctx context.Context, err error) {
+		if !dependenciesRunning.Load() {
+			return
+		}
+		if errStatus := dc.CfgMapHandler.UpdateConfigMap(ctx, cfg, &data, err); errStatus != nil && !errors.Is(errStatus, err) {
+			oktetoLog.Infof("could not record the interruption of the deploy: %s", errStatus)
+		}
+	}
+}
+
+// exportDependencyEnvVars exports the env vars generated by the dependencies the deploy commands depend on
+func (dc *Command) exportDependencyEnvVars(ctx context.Context, names []string, namespace string) error {
+	for _, name := range names {
+		envs, err := dc.dependencyEnvVars(ctx, name, namespace)
+		if err != nil {
+			return err
+		}
+		for key, val := range envs {
+			if err := os.Setenv(key, val); err != nil {
+				return fmt.Errorf("could not set dependency env var %s: %w", key, err)
+			}
+		}
+	}
+	return nil
+}
+
+// dependencyEnvVars returns the env vars generated by a deployed dependency: the ones of its variables and of its builds
+func (dc *Command) dependencyEnvVars(ctx context.Context, name, namespace string) (map[string]string, error) {
+	variableEnvs, err := dc.CfgMapHandler.GetDependencyVariableEnvVars(ctx, name, namespace)
+	if err != nil {
+		return nil, fmt.Errorf("could not get environment variables generated by dependency '%s': %w", name, err)
+	}
+	buildEnvs, err := dc.CfgMapHandler.GetDependencyBuildEnvVars(ctx, name, namespace)
+	if err != nil {
+		return nil, fmt.Errorf("could not get dependency build env vars: %w", err)
+	}
+	envs := make(map[string]string, len(variableEnvs)+len(buildEnvs))
+	maps.Copy(envs, variableEnvs)
+	maps.Copy(envs, buildEnvs)
+	return envs, nil
 }
 
 func (dc *Command) recreateFailedPods(ctx context.Context, name string) error {
@@ -1031,7 +1128,7 @@ func GetDependencyEnvVars(environGetter environGetter) map[string]string {
 	for _, e := range environGetter() {
 		pair := strings.SplitN(e, "=", varsParts)
 		if len(pair) != varsParts {
-			// If a variables doesn't have left and right side we just skip it
+			// If a variable doesn't have left and right side we just skip it
 			continue
 		}
 
@@ -1048,7 +1145,7 @@ func checkOktetoManifestPathFlag(options *Options, fs afero.Fs) error {
 		return nil
 	}
 
-	// if path is absolute, its transformed from root path to a rel path
+	// if path is absolute, it's transformed from root path to a rel path
 	initialCWD, err := os.Getwd()
 	if err != nil {
 		return fmt.Errorf("failed to get the current working directory: %w", err)

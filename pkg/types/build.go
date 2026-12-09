@@ -16,12 +16,12 @@ package types
 import "github.com/okteto/okteto/pkg/model"
 
 // BuildSshSession is a reference to an ssh session which translates to a
-// --mount=ssh,id={id} argument in a buildkit run.
+// --mount=type=ssh,id={id} argument in a buildkit run.
 // More info here: https://github.com/moby/buildkit/blob/master/frontend/dockerfile/docs/reference.md#run---mounttypessh
 type BuildSshSession struct {
 	// Id is the name of the key for the mount. Defaults to "default"
 	Id string
-	// Target is the ssh-agent socket to mount the path to a *.pem file
+	// Target is the path to the ssh-agent socket or to a *.pem file to mount
 	Target string
 }
 
@@ -49,7 +49,14 @@ type BuildOptions struct {
 	K8sContext         string
 	BuildArgs          []string
 	Secrets            []string
-	ExportCache        []string
+	// RawSecrets have the format of Secrets, but they reach BuildKit as they are: their files aren't copied and their
+	// content isn't expanded, so BuildKit reads each file when a RUN mounts it. They are for files that change while
+	// the build runs, like a short-lived token
+	RawSecrets []string
+	// InMemorySecrets are build secrets by id, served to BuildKit straight from memory: never written to a file or the
+	// environment
+	InMemorySecrets map[string][]byte
+	ExportCache     []string
 	// CommandArgs comes from the user input on the command
 	CommandArgs  []string
 	SshSessions  []BuildSshSession

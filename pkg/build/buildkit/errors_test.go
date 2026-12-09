@@ -16,11 +16,15 @@ package buildkit
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"testing"
 
 	oktetoErrors "github.com/okteto/okteto/pkg/errors"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+var errUnparseableRegistryURL = errors.New("failed to solve: unexpected status from GET request to https://registry.example.com/%zz: 502 Bad Gateway")
 
 func Test_GetSolveErrorMessage(t *testing.T) {
 	tests := []struct {
@@ -70,6 +74,49 @@ func Test_GetSolveErrorMessage(t *testing.T) {
 			},
 		},
 		{
+			name: "registry server error - push of a tag",
+			err:  errors.New("failed to solve: failed to push registry.example.com/ns/app:dev: unexpected status from HEAD request to https://registry.example.com/v2/ns/app/manifests/dev: 500 Internal Server Error"),
+			expected: oktetoErrors.UserError{
+				E: fmt.Errorf("the registry returned '500 Internal Server Error' for the image 'registry.example.com/ns/app:dev'"),
+				Hint: `This is a registry error, not a build error. Please try again later.
+    If it keeps failing for this image, the registry logs show the cause.`,
+			},
+		},
+		{
+			name: "registry server error - pull of a digest",
+			err:  errors.New("failed to solve: failed to resolve source metadata for registry.example.com/ns/base@sha256:abc: unexpected status from GET request to https://registry.example.com/v2/ns/base/manifests/sha256:abc: 502 Bad Gateway"),
+			expected: oktetoErrors.UserError{
+				E: fmt.Errorf("the registry returned '502 Bad Gateway' for the image 'registry.example.com/ns/base@sha256:abc'"),
+				Hint: `This is a registry error, not a build error. Please try again later.
+    If it keeps failing for this image, the registry logs show the cause.`,
+			},
+		},
+		{
+			name: "registry server error - blob",
+			err:  errors.New("failed to solve: failed to copy: unexpected status from GET request to https://registry-1.docker.io/v2/library/golang/blobs/sha256:abc: 503 Service Unavailable"),
+			expected: oktetoErrors.UserError{
+				E: fmt.Errorf("the registry returned '503 Service Unavailable' for the image 'registry-1.docker.io/library/golang'"),
+				Hint: `This is a registry error, not a build error. Please try again later.
+    If it keeps failing for this image, the registry logs show the cause.`,
+			},
+		},
+		{
+			name: "registry server error - upload to another host with a signed URL",
+			err:  errors.New("failed to solve: failed to push registry.example.com/ns/app:dev: unexpected status from PUT request to https://storage.example.com/bucket/uploads/abc?X-Signature=secret: 503 Service Unavailable"),
+			expected: oktetoErrors.UserError{
+				E: fmt.Errorf("the registry returned '503 Service Unavailable' for the image 'storage.example.com/bucket/uploads/abc'"),
+				Hint: `This is a registry error, not a build error. Please try again later.
+    If it keeps failing for this image, the registry logs show the cause.`,
+			},
+		},
+		{
+			name: "registry server error - URL that can't be parsed",
+			err:  errUnparseableRegistryURL,
+			expected: oktetoErrors.UserError{
+				E: errUnparseableRegistryURL,
+			},
+		},
+		{
 			name: "buildkit service unavailable - internal server error",
 			err:  errors.New("failed to solve: image: 500 Internal Server Error"),
 			expected: oktetoErrors.UserError{
@@ -95,6 +142,63 @@ func Test_GetSolveErrorMessage(t *testing.T) {
 				Hint: `Please verify the name of the image to make sure it exists.
     When using private registries, make sure Okteto Registry Credentials are correctly configured.
     See more at: https://www.okteto.com/docs/admin/registry-credentials/`,
+			},
+		},
+		{
+			name: "registry access denied - HEAD 403 from ECR",
+			err:  errors.New("build failed: failed to solve: 123456789012.dkr.ecr.eu-west-1.amazonaws.com/deploy:1.0: failed to resolve source metadata for 123456789012.dkr.ecr.eu-west-1.amazonaws.com/deploy:1.0: unexpected status from HEAD request to https://123456789012.dkr.ecr.eu-west-1.amazonaws.com/v2/deploy/manifests/1.0: 403 Forbidden"),
+			expected: oktetoErrors.UserError{
+				E: fmt.Errorf("the image '123456789012.dkr.ecr.eu-west-1.amazonaws.com/deploy:1.0' is not accessible or it does not exist"),
+				Hint: `Please verify the name of the image to make sure it exists.
+    When using private registries, make sure Okteto Registry Credentials are correctly configured.
+    See more at: https://www.okteto.com/docs/admin/registry-credentials/`,
+			},
+		},
+		{
+			name: "registry access denied - GET 401",
+			err:  errors.New("failed to solve: registry.example.com/ns/base:1.0: failed to resolve source metadata for registry.example.com/ns/base:1.0: unexpected status from GET request to https://registry.example.com/v2/ns/base/manifests/1.0: 401 Unauthorized"),
+			expected: oktetoErrors.UserError{
+				E: fmt.Errorf("the image 'registry.example.com/ns/base:1.0' is not accessible or it does not exist"),
+				Hint: `Please verify the name of the image to make sure it exists.
+    When using private registries, make sure Okteto Registry Credentials are correctly configured.
+    See more at: https://www.okteto.com/docs/admin/registry-credentials/`,
+			},
+		},
+		{
+			name: "registry access denied - push 403",
+			err:  errors.New("failed to solve: failed to push registry.example.com/ns/app:dev: unexpected status from PUT request to https://registry.example.com/v2/ns/app/manifests/dev: 403 Forbidden"),
+			expected: oktetoErrors.UserError{
+				E: fmt.Errorf("the image 'registry.example.com/ns/app:dev' is not accessible or it does not exist"),
+				Hint: `Please verify the name of the image to make sure it exists.
+    When using private registries, make sure Okteto Registry Credentials are correctly configured.
+    See more at: https://www.okteto.com/docs/admin/registry-credentials/`,
+			},
+		},
+		{
+			name: "registry access denied - push HEAD 401 from ECR",
+			err:  errors.New("failed to solve: failed to push 123456789012.dkr.ecr.us-east-1.amazonaws.com/app:push: unexpected status from HEAD request to https://123456789012.dkr.ecr.us-east-1.amazonaws.com/v2/app/manifests/push: 401 Unauthorized"),
+			expected: oktetoErrors.UserError{
+				E: fmt.Errorf("the image '123456789012.dkr.ecr.us-east-1.amazonaws.com/app:push' is not accessible or it does not exist"),
+				Hint: `Please verify the name of the image to make sure it exists.
+    When using private registries, make sure Okteto Registry Credentials are correctly configured.
+    See more at: https://www.okteto.com/docs/admin/registry-credentials/`,
+			},
+		},
+		{
+			name: "push access denied - Docker Hub insufficient scope",
+			err:  errors.New("failed to solve: failed to push docker.io/myuser/app:dev: push access denied, repository does not exist or may require authorization: server message: insufficient_scope: authorization failed"),
+			expected: oktetoErrors.UserError{
+				E: fmt.Errorf("the image 'docker.io/myuser/app:dev' is not accessible or it does not exist"),
+				Hint: `Please verify the name of the image to make sure it exists.
+    When using private registries, make sure Okteto Registry Credentials are correctly configured.
+    See more at: https://www.okteto.com/docs/admin/registry-credentials/`,
+			},
+		},
+		{
+			name: "registry other 4xx status",
+			err:  errors.New("failed to solve: registry.example.com/ns/base:1.0: failed to resolve source metadata for registry.example.com/ns/base:1.0: unexpected status from GET request to https://registry.example.com/v2/ns/base/manifests/1.0: 400 Bad Request"),
+			expected: oktetoErrors.UserError{
+				E: errors.New("failed to solve: registry.example.com/ns/base:1.0: failed to resolve source metadata for registry.example.com/ns/base:1.0: unexpected status from GET request to https://registry.example.com/v2/ns/base/manifests/1.0: 400 Bad Request"),
 			},
 		},
 		{
@@ -138,6 +242,45 @@ func Test_GetSolveErrorMessage(t *testing.T) {
 			},
 		},
 		{
+			name: "failed RUN step whose command contains a connection error",
+			err:  errors.New(`failed to solve: process "/bin/sh -c curl localhost:8080 || echo 'connect: connection refused' && false" did not complete successfully: exit code: 1`),
+			expected: oktetoErrors.UserError{
+				E: errors.New(`failed to solve: process "/bin/sh -c curl localhost:8080 || echo 'connect: connection refused' && false" did not complete successfully: exit code: 1`),
+			},
+		},
+		{
+			name: "failed RUN step whose command contains not found",
+			err:  errors.New(`failed to solve: process "/bin/sh -c which jq || (echo 'jq not found' && false)" did not complete successfully: exit code: 1`),
+			expected: oktetoErrors.UserError{
+				E: errors.New(`failed to solve: process "/bin/sh -c which jq || (echo 'jq not found' && false)" did not complete successfully: exit code: 1`),
+			},
+		},
+		{
+			name: "failed RUN step whose command contains a registry 5xx",
+			err:  errors.New(`failed to solve: process "/bin/sh -c echo 'unexpected status from GET request to https://registry.example.com/v2/app/manifests/1: 500 Internal Server Error' && false" did not complete successfully: exit code: 1`),
+			expected: oktetoErrors.UserError{
+				E: errors.New(`failed to solve: process "/bin/sh -c echo 'unexpected status from GET request to https://registry.example.com/v2/app/manifests/1: 500 Internal Server Error' && false" did not complete successfully: exit code: 1`),
+			},
+		},
+		{
+			name: "dockerfile syntax error",
+			err:  errors.New("failed to solve: dockerfile parse error on line 3: unknown instruction: FOO, instruction not found"),
+			expected: oktetoErrors.UserError{
+				E: errors.New("failed to solve: dockerfile parse error on line 3: unknown instruction: FOO, instruction not found"),
+			},
+		},
+		{
+			name: "cmd error whose message is a failed step",
+			err: CommandErr{
+				Err:   errors.New(`process "/bin/sh -c make" did not complete successfully: exit code: 2`),
+				Stage: "deploy",
+			},
+			expected: CommandErr{
+				Err:   errors.New(`process "/bin/sh -c make" did not complete successfully: exit code: 2`),
+				Stage: "deploy",
+			},
+		},
+		{
 			name: "cmd error",
 			err: CommandErr{
 				Err:    assert.AnError,
@@ -162,6 +305,62 @@ func Test_GetSolveErrorMessage(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			err := GetSolveErrorMessage(tt.err)
 			assert.Equal(t, tt.expected, err)
+		})
+	}
+}
+
+func Test_imageFromRegistryURL(t *testing.T) {
+	tests := []struct {
+		name     string
+		url      string
+		expected string
+	}{
+		{
+			name:     "manifest by tag",
+			url:      "https://registry.example.com/v2/ns/app/manifests/dev",
+			expected: "registry.example.com/ns/app:dev",
+		},
+		{
+			name:     "manifest by digest",
+			url:      "https://registry.example.com/v2/ns/app/manifests/sha256:abc",
+			expected: "registry.example.com/ns/app@sha256:abc",
+		},
+		{
+			name:     "manifest in a registry with a port",
+			url:      "https://registry.example.com:5000/v2/app/manifests/1.0",
+			expected: "registry.example.com:5000/app:1.0",
+		},
+		{
+			name:     "blob",
+			url:      "https://registry.example.com/v2/ns/app/blobs/sha256:abc",
+			expected: "registry.example.com/ns/app",
+		},
+		{
+			name:     "blob upload",
+			url:      "https://registry.example.com/v2/ns/app/blobs/uploads/0b8f?_state=x",
+			expected: "registry.example.com/ns/app",
+		},
+		{
+			name:     "manifest with user info",
+			url:      "https://user:secret@registry.example.com/v2/ns/app/manifests/dev",
+			expected: "registry.example.com/ns/app:dev",
+		},
+		{
+			name:     "not a registry API URL",
+			url:      "https://registry.example.com/token",
+			expected: "registry.example.com/token",
+		},
+		{
+			name:     "not a registry API URL with user info, query and fragment",
+			url:      "https://user:secret@storage.example.com/bucket/uploads/abc?X-Signature=secret#part",
+			expected: "storage.example.com/bucket/uploads/abc",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			u, err := url.Parse(tt.url)
+			assert.NoError(t, err)
+			assert.Equal(t, tt.expected, imageFromRegistryURL(u))
 		})
 	}
 }
@@ -257,23 +456,23 @@ func TestExtractImageTagFromPullAccessDeniedError(t *testing.T) {
 			expected: "",
 		},
 		{
-			err:      errors.New("failed to solve: registry/myimage: pull access denied, repository does not exist or may require authorizatio"),
+			err:      errors.New("failed to solve: registry/myimage: pull access denied, repository does not exist or may require authorization"),
 			expected: "registry/myimage",
 		},
 		{
-			err:      errors.New("failed to solve: myimage: pull access denied, repository does not exist or may require authorizatio"),
+			err:      errors.New("failed to solve: myimage: pull access denied, repository does not exist or may require authorization"),
 			expected: "myimage",
 		},
 		{
-			err:      errors.New("failed to solve: okteto.dev/myimage: pull access denied, repository does not exist or may require authorizatio"),
+			err:      errors.New("failed to solve: okteto.dev/myimage: pull access denied, repository does not exist or may require authorization"),
 			expected: "okteto.dev/myimage",
 		},
 		{
-			err:      errors.New("failed to solve: myregistry.com/my-namespace/myimage: pull access denied, repository does not exist or may require authorizatio"),
+			err:      errors.New("failed to solve: myregistry.com/my-namespace/myimage: pull access denied, repository does not exist or may require authorization"),
 			expected: "myregistry.com/my-namespace/myimage",
 		},
 		{
-			err:      errors.New("failed to solve: registry/my-namespace:my-tag: pull access denied, repository does not exist or may require authorizatio"),
+			err:      errors.New("failed to solve: registry/my-namespace:my-tag: pull access denied, repository does not exist or may require authorization"),
 			expected: "registry/my-namespace:my-tag",
 		},
 	}
@@ -405,4 +604,91 @@ func TestExtractImageTagFromFailedToAuthorize(t *testing.T) {
 			assert.Equal(t, tt.expected, got)
 		})
 	}
+}
+
+func TestExtractImageFromPushError(t *testing.T) {
+	tests := []struct {
+		err      error
+		expected string
+	}{
+		{
+			err:      errors.New("failed to solve: failed to push 123456789012.dkr.ecr.us-east-1.amazonaws.com/app:push: unexpected status from HEAD request to https://123456789012.dkr.ecr.us-east-1.amazonaws.com/v2/app/manifests/push: 401 Unauthorized"),
+			expected: "123456789012.dkr.ecr.us-east-1.amazonaws.com/app:push",
+		},
+		{
+			err:      errors.New("failed to solve: failed to push docker.io/myuser/app:dev: push access denied, repository does not exist or may require authorization: server message: insufficient_scope: authorization failed"),
+			expected: "docker.io/myuser/app:dev",
+		},
+		{
+			err:      errors.New("failed to solve: failed to push registry.example.com:5000/ns/app:1.0: unexpected status from PUT request to https://registry.example.com:5000/v2/ns/app/manifests/1.0: 403 Forbidden"),
+			expected: "registry.example.com:5000/ns/app:1.0",
+		},
+		{
+			err:      errors.New("failed to solve: failed to push registry.example.com/ns/app@sha256:abc: unexpected status from PUT request to https://registry.example.com/v2/ns/app/manifests/sha256:abc: 403 Forbidden"),
+			expected: "registry.example.com/ns/app@sha256:abc",
+		},
+		{
+			err:      errors.New("failed to solve: failed to push [fd00::10]:5000/ns/app:dev: unexpected status from PUT request to https://[fd00::10]:5000/v2/ns/app/manifests/dev: 403 Forbidden"),
+			expected: "[fd00::10]:5000/ns/app:dev",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.err.Error(), func(t *testing.T) {
+			got := extractImageFromError(tt.err)
+			assert.Equal(t, tt.expected, got)
+		})
+	}
+}
+
+func TestIsBuildStepFailure(t *testing.T) {
+	tests := []struct {
+		err      error
+		name     string
+		expected bool
+	}{
+		{name: "nil", err: nil, expected: false},
+		{name: "failed RUN", err: errors.New(`failed to solve: process "/bin/sh -c false" did not complete successfully: exit code: 1`), expected: true},
+		{name: "COPY of a missing file", err: errors.New(`failed to solve: failed to compute cache key: failed to calculate checksum of ref abc::def: "/app.json": not found`), expected: true},
+		{name: "dockerfile syntax error", err: errors.New("failed to solve: dockerfile parse error on line 2: unknown instruction: FOO"), expected: true},
+		{name: "base image not found", err: errors.New("failed to solve: docker.io/library/nope:latest: not found"), expected: false},
+		{name: "connection refused", err: errors.New("rpc error: code = Unavailable desc = connect: connection refused"), expected: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.expected, IsBuildStepFailure(tt.err))
+		})
+	}
+}
+
+func TestCommandErrIsErrCommandFailed(t *testing.T) {
+	tests := []struct {
+		err  error
+		name string
+	}{
+		{
+			name: "remote command",
+			err:  CommandErr{Stage: "make test", Err: errors.New("exit code 2")},
+		},
+		{
+			name: "test container",
+			err:  CommandErr{Stage: "unit", Err: errors.New("exit code 1"), Output: "test"},
+		},
+		{
+			name: "wrapped",
+			err:  fmt.Errorf("deploy failed: %w", CommandErr{Stage: "make deploy", Err: errors.New("exit code 1")}),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.ErrorIs(t, tt.err, oktetoErrors.ErrCommandFailed)
+		})
+	}
+}
+
+func TestCommandErrIsNotOtherErrors(t *testing.T) {
+	err := CommandErr{Stage: "make test", Err: oktetoErrors.ErrTimeout}
+
+	require.NotErrorIs(t, err, oktetoErrors.ErrTimeout)
+	require.NotErrorIs(t, err, ErrBuildConnecionFailed)
 }

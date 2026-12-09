@@ -48,11 +48,19 @@ CLI_TEST_MY_VAR4=.env
 	oktetoManifestWithVars = `
 deploy:
   commands:
-  - printenv
+  - echo "CLI_TEST_MY_VAR1=${CLI_TEST_MY_VAR1}"
+  - echo "CLI_TEST_MY_VAR2=${CLI_TEST_MY_VAR2}"
+  - echo "CLI_TEST_MY_VAR3=${CLI_TEST_MY_VAR3}"
+  - echo "CLI_TEST_MY_VAR4=${CLI_TEST_MY_VAR4}"
+  - echo "CLI_TEST_MY_VAR5=${CLI_TEST_MY_VAR5}"
 
 destroy:
   commands:
-  - printenv
+  - echo "CLI_TEST_MY_VAR1=${CLI_TEST_MY_VAR1}"
+  - echo "CLI_TEST_MY_VAR2=${CLI_TEST_MY_VAR2}"
+  - echo "CLI_TEST_MY_VAR3=${CLI_TEST_MY_VAR3}"
+  - echo "CLI_TEST_MY_VAR4=${CLI_TEST_MY_VAR4}"
+  - echo "CLI_TEST_MY_VAR5=${CLI_TEST_MY_VAR5}"
 `
 )
 
@@ -62,8 +70,8 @@ const (
 )
 
 // TestDeployAndDestroyOktetoManifestWithEnv tests the following scenario:
-// - Deploying a okteto manifest locally with masked variables
-// - Destroying a okteto manifest locally with masked variables
+// - Deploying an okteto manifest locally with masked variables
+// - Destroying an okteto manifest locally with masked variables
 func TestDeployAndDestroyOktetoManifestWithEnv(t *testing.T) {
 	t.Parallel()
 	oktetoPath, err := integration.GetOktetoPath()

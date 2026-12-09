@@ -25,9 +25,9 @@ import (
 	"time"
 
 	giturls "github.com/chainguard-dev/git-urls"
-	"github.com/go-git/go-git/v6"
-	"github.com/go-git/go-git/v6/plumbing"
-	"github.com/go-git/go-git/v6/plumbing/object"
+	"github.com/go-git/go-git/v5"
+	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/okteto/okteto/pkg/env"
 	"github.com/okteto/okteto/pkg/ignore"
 	oktetoLog "github.com/okteto/okteto/pkg/log"
@@ -139,6 +139,10 @@ func (r gitRepoController) getRepoURL() (string, error) {
 		return "", fmt.Errorf("git repo doesn't have any remote")
 	}
 
+	// go-git returns the remotes in no particular order: without "origin" it is always the first one by name
+	sort.Slice(remotes, func(i, j int) bool {
+		return remotes[i].Config().Name < remotes[j].Config().Name
+	})
 	return r.sanitiseURL(remotes[0].Config().URLs[0]), nil
 }
 
@@ -152,7 +156,7 @@ func (r gitRepoController) sanitiseURL(u string) string {
 	return url.String()
 }
 
-// isClean checks if the repository have changes over the commit
+// isClean checks if the repository has changes over the commit
 func (r gitRepoController) isClean(ctx context.Context) (bool, error) {
 	// We use context.TODO() in a few places to call isClean, so let's make sure
 	// we set proper internal timeouts to not leak goroutines
@@ -213,7 +217,7 @@ type commitResponse struct {
 
 // GetLatestDirSHA It calculates a sha of the contextDir specified as parameter based on the content
 func (r gitRepoController) GetLatestDirSHA(contextDir string) (string, error) {
-	// We use context.TODO() in a few places to call isClean, so let's make sure
+	// We use context.TODO() in a few places to call GetLatestDirSHA, so let's make sure
 	// we set proper internal timeouts to not leak goroutines
 	ctx, cancel := context.WithCancel(context.TODO())
 	defer cancel()
@@ -455,7 +459,7 @@ type oktetoGitWorktree struct {
 }
 
 func (ogr oktetoGitWorktree) GetRoot() string {
-	return ogr.worktree.Filesystem().Root()
+	return ogr.worktree.Filesystem.Root()
 }
 
 type oktetoGitStatus struct {
@@ -485,8 +489,8 @@ func (ogr oktetoGitWorktree) Status(ctx context.Context, repoRoot string, localG
 	// using git directly is faster, so we check if it's available
 	_, err := localGit.Exists()
 	if err != nil {
-		// git is not available, so we fall back on git-go
-		oktetoLog.Debug("Calculating git status: git is not installed, for better performances consider installing it")
+		// git is not available, so we fall back on go-git
+		oktetoLog.Debug("Calculating git status: git is not installed, for better performance consider installing it")
 		status, err := ogr.worktree.Status()
 		if err != nil {
 			return oktetoGitStatus{status: git.Status{}}, fmt.Errorf("failed to get git status: %w", err)
@@ -507,8 +511,8 @@ func (ogr oktetoGitWorktree) ListUntrackedFiles(ctx context.Context, workdir str
 	// using git directly is faster, so we check if it's available
 	_, err := localGit.Exists()
 	if err != nil {
-		// git is not available, so we fall back on git-go
-		oktetoLog.Debug("Calculating git untrackedFiles: git is not installed, for better performances consider installing it")
+		// git is not available, so we fall back on go-git
+		oktetoLog.Debug("Calculating git untrackedFiles: git is not installed, for better performance consider installing it")
 
 		status, err := ogr.Status(ctx, ogr.GetRoot(), NewLocalGit("git", &LocalExec{}, nil, false))
 		if err != nil {
@@ -542,8 +546,8 @@ func (ogr oktetoGitRepository) GetLatestSHA(ctx context.Context, dirpath string,
 	// using git directly is faster, so we check if it's available
 	_, err := localGit.Exists()
 	if err != nil {
-		// git is not available, so we fall back on git-go
-		oktetoLog.Debug("Calculating git latest commit: git is not installed, for better performances consider installing it")
+		// git is not available, so we fall back on go-git
+		oktetoLog.Debug("Calculating git latest commit: git is not installed, for better performance consider installing it")
 		cIter, err := ogr.Log(&git.LogOptions{
 			PathFilter: func(s string) bool {
 				return s == dirpath
@@ -565,7 +569,7 @@ func (ogr oktetoGitRepository) GetLatestSHA(ctx context.Context, dirpath string,
 
 	commit, err := localGit.GetDirContentSHA(ctx, ogr.root, dirpath, 0)
 	if err != nil {
-		return "", fmt.Errorf("failed to get git status: %w", err)
+		return "", fmt.Errorf("failed to get git dir content SHA: %w", err)
 	}
 
 	return commit, nil
@@ -576,12 +580,12 @@ func (ogr oktetoGitRepository) GetDiff(ctx context.Context, dirpath string, loca
 	// using git directly is faster, so we check if it's available
 	_, err := localGit.Exists()
 	if err != nil {
-		return "", fmt.Errorf("failed to get git status: %w", err)
+		return "", fmt.Errorf("failed to get git diff: %w", err)
 	}
 
 	diff, err := localGit.Diff(ctx, ogr.root, dirpath, 0)
 	if err != nil {
-		return "", fmt.Errorf("failed to get git status: %w", err)
+		return "", fmt.Errorf("failed to get git diff: %w", err)
 	}
 
 	return diff, nil
@@ -591,7 +595,7 @@ func (ogr oktetoGitRepository) GetDiff(ctx context.Context, dirpath string, loca
 func FindTopLevelGitDir(workingDir string) (string, error) {
 	dir, err := filepath.Abs(workingDir)
 	if err != nil {
-		return "", fmt.Errorf("%w: invalid workind dir: %w", errFindingRepo, err)
+		return "", fmt.Errorf("%w: invalid working dir: %w", errFindingRepo, err)
 	}
 
 	repo, err := FindTopLevelGitRepoFromPath(dir)
@@ -604,13 +608,18 @@ func FindTopLevelGitDir(workingDir string) (string, error) {
 		return "", fmt.Errorf("%w: failed to find top level git repo: %w", errFindingRepo, err)
 	}
 
-	return worktree.Filesystem().Root(), nil
+	return worktree.Filesystem.Root(), nil
 }
 
-// FindTopLevelGitRepoFromPath returns the git repository for the given absolute path taking into parent folders
+// FindTopLevelGitRepoFromPath returns the git repository for the given absolute path taking into account parent folders
 func FindTopLevelGitRepoFromPath(path string) (*git.Repository, error) {
 	opts := &git.PlainOpenOptions{
 		DetectDotGit: true,
+		// Read the remotes and branches of a linked worktree ("git worktree add")
+		// from the main repository's .git, which its "commondir" file points to.
+		// go-git v5.16.5 never closes that file, so on Windows it stays open
+		// until okteto exits.
+		EnableDotGitCommonDir: true,
 	}
 	return git.PlainOpenWithOptions(path, opts)
 }
