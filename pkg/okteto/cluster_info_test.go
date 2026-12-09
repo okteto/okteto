@@ -21,6 +21,7 @@ import (
 	"io"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/okteto/okteto/pkg/types"
 	"github.com/stretchr/testify/require"
@@ -75,6 +76,20 @@ func TestGetClusterInfo_NonSuccessResponse(t *testing.T) {
 	_, err := newTestUserClient(handler).GetClusterInfo(context.Background())
 
 	require.ErrorContains(t, err, "clusterinfo request failed")
+}
+
+func TestGetClusterInfo_RequestHasDeadline(t *testing.T) {
+	var deadline time.Time
+	var hasDeadline bool
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		deadline, hasDeadline = r.Context().Deadline()
+		w.WriteHeader(http.StatusNotFound)
+	})
+
+	_, _ = newTestUserClient(handler).GetClusterInfo(context.Background())
+
+	require.True(t, hasDeadline)
+	require.WithinDuration(t, time.Now().Add(clusterInfoTimeout), deadline, time.Second)
 }
 
 type responseRecorder struct {

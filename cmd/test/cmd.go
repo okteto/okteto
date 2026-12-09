@@ -400,7 +400,8 @@ func doRun(ctx context.Context, servicesToTest []string, options *Options, ioCtr
 
 		ctxCwd := path.Clean(path.Join(cwd, test.Context))
 
-		commandFlags, err := deployCMD.GetCommandFlags(name, options.Variables)
+		// the test name reaches remote-run in the RUN line, through TestName
+		commandFlags, err := deployCMD.GetVarFlags(options.Variables)
 		if err != nil {
 			return metadata, err
 		}
