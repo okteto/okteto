@@ -33,6 +33,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"k8s.io/client-go/rest"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
 type fakeCmapHandler struct {
@@ -722,6 +723,30 @@ func TestRunDeployAddsCatalogSecretVariablesOnlyToTheCommands(t *testing.T) {
 	assert.Contains(t, cmapHandler.updatedEnvs, "USER_VAR=value")
 	assert.NotContains(t, cmapHandler.updatedEnvs, "CATALOG_TEST_TOKEN=secret-value")
 	assert.Empty(t, os.Getenv("CATALOG_TEST_TOKEN"))
+}
+
+func TestRunDeployMasksContextValues(t *testing.T) {
+	setFakeOktetoContext(t)
+	okteto.GetContext().Token = "context-value-0123"
+	okteto.GetContext().Cfg = &clientcmdapi.Config{
+		AuthInfos: map[string]*clientcmdapi.AuthInfo{"test": {Token: "cluster-value-4567"}},
+	}
+	out := captureLogOutput(t)
+	r := newCatalogTestDeployRunner(printingExecutor{output: "values: context-value-0123 cluster-value-4567"}, &fakeCmapHandler{})
+
+	// a canceled context keeps the platform environment request off the network
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := r.RunDeploy(ctx, DeployParameters{
+		Name:      "test",
+		Namespace: "test",
+		Deployable: Entity{
+			Commands: []model.DeployCommand{{Name: "print", Command: "print"}},
+		},
+	})
+
+	require.NoError(t, err)
+	assert.Contains(t, out.String(), "values: *** ***")
 }
 
 func TestRunDeployMasksShortCatalogSecretValues(t *testing.T) {

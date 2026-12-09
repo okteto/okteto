@@ -57,7 +57,7 @@ func NewNameInferer(k8s kubernetes.Interface) NameInferer {
 func (n NameInferer) InferNameFromDevEnvsAndRepository(ctx context.Context, repoURL, namespace, manifestPath, discoveredFile string) string {
 	labelSelector := fmt.Sprintf("%s=true", model.GitDeployLabel)
 
-	oktetoLog.Infof("found repository url %s", repoURL)
+	oktetoLog.Infof("found repository url %s", repository.NewRepository(repoURL).GetAnonymizedRepo())
 	cfList, err := configmaps.List(ctx, namespace, labelSelector, n.k8s)
 	if err != nil {
 		oktetoLog.Infof("could not get deployed dev environments: %v. Inferring dev environment name from the repository URL", err)
@@ -79,7 +79,7 @@ func (n NameInferer) InferNameFromDevEnvsAndRepository(ctx context.Context, repo
 		optsRepo := repository.NewRepository(repoURL)
 		cmapRepo := repository.NewRepository(repo)
 		if !optsRepo.IsEqual(cmapRepo) {
-			oktetoLog.Infof("configmap %s with repo %s doesn't match with found repo %s", cmap.Name, cmapRepo.GetAnonymizedRepo(), repoURL)
+			oktetoLog.Infof("configmap %s with repo %s doesn't match with found repo %s", cmap.Name, cmapRepo.GetAnonymizedRepo(), optsRepo.GetAnonymizedRepo())
 			continue
 		}
 
