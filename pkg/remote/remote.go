@@ -35,6 +35,7 @@ import (
 	"github.com/okteto/okteto/pkg/config"
 	"github.com/okteto/okteto/pkg/constants"
 	"github.com/okteto/okteto/pkg/deployable"
+	"github.com/okteto/okteto/pkg/env"
 	"github.com/okteto/okteto/pkg/filesystem"
 	oktetoLog "github.com/okteto/okteto/pkg/log"
 	"github.com/okteto/okteto/pkg/log/io"
@@ -67,7 +68,6 @@ COPY --from=okteto-cli /usr/local/bin/* /okteto/bin/
 ENV {{ .RemoteDeployEnvVar }} true
 ARG {{ .NamespaceArgName }}
 ARG {{ .ContextArgName }}
-ARG {{ .TokenArgName }}
 ARG {{ .ActionNameArgName }}
 ARG {{ .TlsCertBase64ArgName }}
 ARG {{ .InternalServerName }}
@@ -93,20 +93,29 @@ ENV {{$key}}={{$val}}
 
 ENV {{ .SSHAgentHostnameArgName }}="{{ .SSHAgentHostname }}"
 ENV {{ .SSHAgentPortArgName }}="{{ .SSHAgentPort }}"
+ENV {{ .InternalAPIIPArgName }}="{{ .InternalAPIIP }}"
 
 ARG {{ .GitCommitArgName }}
 ARG {{ .GitBranchArgName }}
 ARG {{ .InvalidateCacheArgName }}
 
 RUN echo "${{ .InvalidateCacheArgName }}" > /etc/.oktetocachekey
-RUN okteto registrytoken install --force --log-output=json
+RUN /okteto/bin/okteto registrytoken install --force --log-output=json
+{{ if .InstallGitCredentialHelper }}RUN /okteto/bin/okteto git-credential install --system --log-output=plain || true
+ARG {{ .GitCredentialsEndpointArgName }}{{ end }}
 
 RUN \
   {{range $key, $path := .Caches }}--mount=type=cache,id={{cacheID $.RepositoryURL $.ManifestName $.TestName $path}},target={{$path}},sharing=private {{end}}\
   --mount=type=secret,id=known_hosts \
   --mount=type=secret,id={{ .SSHAgentSocketArgName }},env=SSH_AUTH_SOCK \
+  --mount=type=secret,id={{ .TokenSecretID }},env={{ .TokenArgName }} \
+  --mount=type=secret,id={{ .CommandFlagsSecretID }},env={{ .CommandFlagsSecretID }} \
+{{- range .Secrets }}
+  --mount=type=secret,id={{ .ID }} \
+{{- end }}
   mkdir -p $HOME/.ssh && echo "UserKnownHostsFile=/run/secrets/known_hosts $HOME/.ssh/known_hosts" >> $HOME/.ssh/config && \
-  /okteto/bin/okteto remote-run {{ .Command }} --log-output=json --server-name="${{ .InternalServerName }}" {{ .CommandFlags }}{{ if eq .Command "test" }} || true{{ end }}
+  eval "set -- ${{ .CommandFlagsSecretID }}" && unset {{ .CommandFlagsSecretID }} && \
+  /okteto/bin/okteto remote-run {{ .Command }} --log-output=json --server-name="${{ .InternalServerName }}"{{ if .TestName }} {{ commandFlag "name" .TestName }}{{ end }} "$@"{{ if eq .Command "test" }} || true{{ end }}
 
 {{ if gt (len .Artifacts) 0 -}}
 RUN mkdir -p /okteto/artifacts
@@ -138,6 +147,32 @@ type Builder interface {
 }
 
 type socketNameGenerator func() string
+
+// tokenSecretID and commandFlagsSecretID are the build secrets the remote-run RUN gets as env vars. BuildKit gets
+// their values from memory, through the build options
+const (
+	tokenSecretID        = "OKTETO_REMOTE_RUN_TOKEN"
+	commandFlagsSecretID = "OKTETO_REMOTE_RUN_FLAGS"
+)
+
+// cacheInvalidationKey returns the key that invalidates the cache of the remote-run RUN. The values the RUN gets as
+// build secrets are part of it, so a run with other values doesn't reuse a cached one
+func cacheInvalidationKey(key string, values ...string) string {
+	h := sha256.New()
+	h.Write([]byte(key))
+	for _, v := range values {
+		h.Write([]byte{0})
+		h.Write([]byte(v))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// FileSecret is a file the remote-run RUN mounts as a build secret, at /run/secrets/<ID>. Only its ID reaches the
+// Dockerfile. BuildKit reads the file when the RUN mounts it, so a file that changes during the build is read fresh
+type FileSecret struct {
+	ID   string
+	Path string
+}
 
 // Runner struct in charge of creating the Dockerfile for remote execution
 // of commands like deploy and destroy and running the build
@@ -192,6 +227,18 @@ type Params struct {
 	// UseOktetoDeployIgnoreFile if enabled loads the docker ignore file from an
 	// .oktetodeployignore file. Disabled by default
 	UseOktetoDeployIgnoreFile bool
+	// InternalAPIIP is the internal IP of the Okteto API remote-run reaches its internal routes through, empty when the
+	// installation doesn't publish a valid one
+	InternalAPIIP string
+	// InternalAPIHostname is the hostname the Git credential helper checks the certificate of the internal API against
+	// for an endpoint with the internal IP of the Okteto API as its host: the one of the Okteto context
+	InternalAPIHostname string
+	// Secrets are the files the remote-run RUN mounts as build secrets
+	Secrets []FileSecret
+
+	// GitCredentialsEndpoint is the URL the Git credential helper gets the credentials from that Okteto sets on its
+	// installer, read with GitCredentialsEndpointFromEnv. When it's empty, Run takes the one in the cluster metadata
+	GitCredentialsEndpoint string
 }
 
 // dockerfileTemplateProperties internal struct with the information needed by the Dockerfile template
@@ -212,7 +259,8 @@ type dockerfileTemplateProperties struct {
 	GitCommitArgName             string
 	GitBranchArgName             string
 	InvalidateCacheArgName       string
-	CommandFlags                 string
+	TokenSecretID                string
+	CommandFlagsSecretID         string
 	OktetoDeployable             string
 	GitHubRepositoryArgName      string
 	BuildKitHostArgName          string
@@ -223,11 +271,22 @@ type dockerfileTemplateProperties struct {
 	SSHAgentPortArgName          string
 	SSHAgentPort                 string
 	SSHAgentSocketArgName        string
+	InternalAPIIPArgName         string
+	InternalAPIIP                string
 	Caches                       []string
 	TestName                     string
 	ManifestName                 string
 	RepositoryURL                string
 	Artifacts                    []model.Artifact
+	Secrets                      []FileSecret
+	// GitCredentialsEndpointArgName is the URL the Git credential helper gets the credentials from.
+	// Git starts the helper from the commands that remote-run runs, so it reaches it as an env var
+	GitCredentialsEndpointArgName string
+	// InstallGitCredentialHelper is true when Okteto gives the helper its endpoint and what it needs to
+	// reach it through the internal IP of the API, unless OKTETO_DISABLE_GIT_CREDENTIAL_HELPER turns it
+	// off. Without them the helper gives nothing, but installing it would still change how Git looks up
+	// github.com credentials
+	InstallGitCredentialHelper bool
 }
 
 // NewRunner creates a new Runner for remote
@@ -274,6 +333,9 @@ func (r *Runner) Run(ctx context.Context, params *Params) error {
 
 	params.SSHAgentHostname = sc.SSHAgentHostname
 	params.SSHAgentPort = sc.SSHAgentPort
+	params.GitCredentialsEndpoint = gitCredentialsEndpoint(params.GitCredentialsEndpoint, *sc)
+	params.InternalAPIIP = internalAPIIP(*sc)
+	params.InternalAPIHostname = okteto.InternalAPIHostname(okteto.GetContext().Name)
 
 	dockerfile, err := r.createDockerfile(tmpDir, params)
 	if err != nil {
@@ -312,6 +374,7 @@ func (r *Runner) Run(ctx context.Context, params *Params) error {
 		}
 		cacheKey = strconv.Itoa(int(randomNumber.Int64()))
 	}
+	cacheKey = cacheInvalidationKey(cacheKey, okteto.GetContext().Token, strings.Join(params.CommandFlags, " "))
 
 	b, err := yaml.Marshal(params.Deployable)
 	if err != nil {
@@ -336,7 +399,6 @@ func (r *Runner) Run(ctx context.Context, params *Params) error {
 		buildOptions.BuildArgs,
 		fmt.Sprintf("%s=%s", model.OktetoContextEnvVar, okteto.GetContext().Name),
 		fmt.Sprintf("%s=%s", model.OktetoNamespaceEnvVar, okteto.GetContext().Namespace),
-		fmt.Sprintf("%s=%s", model.OktetoTokenEnvVar, okteto.GetContext().Token),
 		fmt.Sprintf("%s=%s", model.OktetoActionNameEnvVar, os.Getenv(model.OktetoActionNameEnvVar)),
 		fmt.Sprintf("%s=%s", constants.OktetoGitCommitEnvVar, os.Getenv(constants.OktetoGitCommitEnvVar)),
 		fmt.Sprintf("%s=%s", constants.OktetoGitBranchEnvVar, os.Getenv(constants.OktetoGitBranchEnvVar)),
@@ -346,6 +408,7 @@ func (r *Runner) Run(ctx context.Context, params *Params) error {
 		fmt.Sprintf("%s=%s", model.GithubRepositoryEnvVar, os.Getenv(model.GithubRepositoryEnvVar)),
 		fmt.Sprintf("%s=%s", model.OktetoRegistryURLEnvVar, os.Getenv(model.OktetoRegistryURLEnvVar)),
 		fmt.Sprintf("%s=%s", model.OktetoBuildkitHostURLEnvVar, os.Getenv(model.OktetoBuildkitHostURLEnvVar)),
+		fmt.Sprintf("%s=%s", constants.OktetoGitCredentialsEndpointEnvVar, params.GitCredentialsEndpoint),
 	)
 
 	buildOptions.BuildArgs = append(
@@ -371,6 +434,15 @@ func (r *Runner) Run(ctx context.Context, params *Params) error {
 	}
 
 	buildOptions.ExtraHosts = addDefinedHosts(buildOptions.ExtraHosts, params.Hosts)
+
+	buildOptions.InMemorySecrets = map[string][]byte{
+		tokenSecretID:        []byte(okteto.GetContext().Token),
+		commandFlagsSecretID: []byte(strings.Join(params.CommandFlags, " ")),
+	}
+
+	for _, s := range params.Secrets {
+		buildOptions.RawSecrets = append(buildOptions.RawSecrets, fmt.Sprintf("id=%s,src=%s", s.ID, s.Path))
+	}
 
 	knownHostEnabled := false
 	knownHostsContent := ""
@@ -481,7 +553,8 @@ func (r *Runner) createDockerfile(tmpDir string, params *Params) (string, error)
 	tmpl := template.
 		Must(template.New(params.TemplateName).
 			Funcs(template.FuncMap{
-				"join": strings.Join,
+				"join":        strings.Join,
+				"commandFlag": CommandFlag,
 				"cacheID": func(repoURL, manifestName, testName, path string) string {
 					return generateCacheID(repoURL, manifestName, testName, path)
 				},
@@ -489,38 +562,44 @@ func (r *Runner) createDockerfile(tmpDir string, params *Params) (string, error)
 			Parse(dockerfileTemplate))
 
 	dockerfileSyntax := dockerfileTemplateProperties{
-		OktetoCLIImage:               config.NewImageConfig(r.ioCtrl).GetCliImage(),
-		UserRunnerImage:              params.BaseImage,
-		RemoteDeployEnvVar:           constants.OktetoDeployRemote,
-		ContextArgName:               model.OktetoContextEnvVar,
-		OktetoBuildEnvVars:           params.BuildEnvVars,
-		NamespaceArgName:             model.OktetoNamespaceEnvVar,
-		TlsCertBase64ArgName:         constants.OktetoTlsCertBase64EnvVar,
-		InternalServerName:           constants.OktetoInternalServerNameEnvVar,
-		TokenArgName:                 model.OktetoTokenEnvVar,
-		ActionNameArgName:            model.OktetoActionNameEnvVar,
-		GitCommitArgName:             constants.OktetoGitCommitEnvVar,
-		GitBranchArgName:             constants.OktetoGitBranchEnvVar,
-		InvalidateCacheArgName:       constants.OktetoInvalidateCacheEnvVar,
-		CommandFlags:                 strings.Join(params.CommandFlags, " "),
-		OktetoDeployable:             constants.OktetoDeployableEnvVar,
-		GitHubRepositoryArgName:      model.GithubRepositoryEnvVar,
-		BuildKitHostArgName:          model.OktetoBuildkitHostURLEnvVar,
-		OktetoRegistryURLArgName:     model.OktetoRegistryURLEnvVar,
-		OktetoDependencyEnvVars:      params.DependenciesEnvVars,
-		OktetoPrefixEnvVars:          getOktetoPrefixEnvVars(r.getEnviron()),
-		OktetoCommandSpecificEnvVars: params.OktetoCommandSpecificEnvVars,
-		Command:                      params.Command,
-		Caches:                       params.Caches,
-		TestName:                     params.TestName,
-		ManifestName:                 params.Manifest.Name,
-		RepositoryURL:                repoURL,
-		Artifacts:                    params.Artifacts,
-		SSHAgentHostname:             params.SSHAgentHostname,
-		SSHAgentHostnameArgName:      constants.OktetoSshAgentHostnameEnvVar,
-		SSHAgentPort:                 params.SSHAgentPort,
-		SSHAgentPortArgName:          constants.OktetoSshAgentPortEnvVar,
-		SSHAgentSocketArgName:        constants.OktetoSshAgentSocketEnvVar,
+		OktetoCLIImage:                config.NewImageConfig(r.ioCtrl).GetCliImage(),
+		UserRunnerImage:               params.BaseImage,
+		RemoteDeployEnvVar:            constants.OktetoDeployRemote,
+		ContextArgName:                model.OktetoContextEnvVar,
+		OktetoBuildEnvVars:            params.BuildEnvVars,
+		NamespaceArgName:              model.OktetoNamespaceEnvVar,
+		TlsCertBase64ArgName:          constants.OktetoTlsCertBase64EnvVar,
+		InternalServerName:            constants.OktetoInternalServerNameEnvVar,
+		TokenArgName:                  model.OktetoTokenEnvVar,
+		ActionNameArgName:             model.OktetoActionNameEnvVar,
+		GitCommitArgName:              constants.OktetoGitCommitEnvVar,
+		GitBranchArgName:              constants.OktetoGitBranchEnvVar,
+		InvalidateCacheArgName:        constants.OktetoInvalidateCacheEnvVar,
+		TokenSecretID:                 tokenSecretID,
+		CommandFlagsSecretID:          commandFlagsSecretID,
+		OktetoDeployable:              constants.OktetoDeployableEnvVar,
+		GitHubRepositoryArgName:       model.GithubRepositoryEnvVar,
+		BuildKitHostArgName:           model.OktetoBuildkitHostURLEnvVar,
+		OktetoRegistryURLArgName:      model.OktetoRegistryURLEnvVar,
+		OktetoDependencyEnvVars:       params.DependenciesEnvVars,
+		OktetoPrefixEnvVars:           getOktetoPrefixEnvVars(r.getEnviron()),
+		OktetoCommandSpecificEnvVars:  params.OktetoCommandSpecificEnvVars,
+		GitCredentialsEndpointArgName: constants.OktetoGitCredentialsEndpointEnvVar,
+		InstallGitCredentialHelper:    shouldInstallGitCredentialHelper(params.GitCredentialsEndpoint, okteto.InternalAPI{Hostname: params.InternalAPIHostname, IP: params.InternalAPIIP}),
+		Command:                       params.Command,
+		Caches:                        params.Caches,
+		TestName:                      params.TestName,
+		ManifestName:                  params.Manifest.Name,
+		RepositoryURL:                 repoURL,
+		Artifacts:                     params.Artifacts,
+		SSHAgentHostname:              params.SSHAgentHostname,
+		SSHAgentHostnameArgName:       constants.OktetoSshAgentHostnameEnvVar,
+		SSHAgentPort:                  params.SSHAgentPort,
+		SSHAgentPortArgName:           constants.OktetoSshAgentPortEnvVar,
+		SSHAgentSocketArgName:         constants.OktetoSshAgentSocketEnvVar,
+		Secrets:                       params.Secrets,
+		InternalAPIIP:                 params.InternalAPIIP,
+		InternalAPIIPArgName:          constants.OktetoInternalAPIIPEnvVar,
 	}
 
 	dockerfileSyntax.prepareEnvVars()
@@ -543,6 +622,33 @@ func (r *Runner) createDockerfile(tmpDir string, params *Params) (string, error)
 		return "", err
 	}
 	return dockerfile.Name(), nil
+}
+
+// GitCredentialsEndpointFromEnv returns the URL the Git credential helper gets the credentials from that Okteto sets
+// on its installer. Commands read it before they set the --var variables and load the context, which sets .env files
+// and Okteto Variables as env vars, so none of them can replace it
+func GitCredentialsEndpointFromEnv() string {
+	return os.Getenv(constants.OktetoGitCredentialsEndpointEnvVar)
+}
+
+// gitCredentialsEndpoint returns the URL the Git credential helper gets the credentials from: the one
+// Okteto sets on its installer, or else the one in the cluster metadata, for remote runs started from
+// a laptop or CI. It's empty when the installation doesn't give GitHub credentials, as on older
+// Okteto versions
+func gitCredentialsEndpoint(installerEndpoint string, sc types.ClusterMetadata) string {
+	if installerEndpoint != "" {
+		return installerEndpoint
+	}
+	return sc.GitCredentialsEndpoint
+}
+
+// shouldInstallGitCredentialHelper returns true when the run has an https endpoint for the Git credential
+// helper and api has what it needs to reach it through the internal IP of the API (the IP for an endpoint with
+// the hostname, the hostname for one with the IP), and OKTETO_DISABLE_GIT_CREDENTIAL_HELPER doesn't turn it off.
+// The helper only sends the token to that IP, so without them, it would only print an error on every GitHub
+// request
+func shouldInstallGitCredentialHelper(endpoint string, api okteto.InternalAPI) bool {
+	return okteto.CheckInternalAPIEndpoint(endpoint, api) == nil && !env.LoadBoolean(constants.OktetoDisableGitCredentialHelperEnvVar)
 }
 
 func (r *Runner) getContextPath(cwd, manifestPath string) string {
@@ -641,6 +747,18 @@ func getExtraHosts(registryURL, subdomain, ip string, metadata types.ClusterMeta
 	}
 
 	return extraHosts
+}
+
+// internalAPIIP returns the internal IP of the Okteto API that remote-run connects to for its internal routes, instead
+// of resolving their hostname: the wildcard DNS record resolves it to the ingress, which doesn't serve them. It's empty
+// when the installation doesn't publish a valid IP, and it's only passed when it parses as one, as it goes into the
+// Dockerfile
+func internalAPIIP(sc types.ClusterMetadata) string {
+	ip := net.ParseIP(sc.InternalAPIIP)
+	if ip == nil {
+		return ""
+	}
+	return ip.String()
 }
 
 func addDefinedHosts(extraHosts []types.HostMap, definedHosts []model.Host) []types.HostMap {

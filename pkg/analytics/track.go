@@ -14,7 +14,6 @@
 package analytics
 
 import (
-	"net"
 	"net/http"
 	"os"
 	"regexp"
@@ -33,6 +32,14 @@ const (
 	// skipcq GSC-G101
 	// This is mixpanel's public token, is needed to send analytics to the project
 	mixpanelToken = "92fe782cdffa212d8f03861fbf1ea301"
+
+	// analyticsConnectTimeout bounds opening a connection to analytics.okteto.com,
+	// or to the HTTPS_PROXY in front of it, e.g. a proxy that drops packets. It covers
+	// the DNS lookup too, and leaves room for one lost SYN, which TCP resends after 1s.
+	analyticsConnectTimeout = 2 * time.Second
+
+	// analyticsSkipWindow is how long analytics requests are skipped after one times out.
+	analyticsSkipWindow = time.Minute
 
 	downEvent                     = "Down"
 	downVolumesEvent              = "DownVolumes"
@@ -64,17 +71,18 @@ var (
 )
 
 func init() {
-	c := &http.Client{
-		Timeout: time.Second * 5,
-		Transport: &http.Transport{
-			Dial: (&net.Dialer{
-				Timeout: 5 * time.Second,
-			}).Dial,
-			TLSHandshakeTimeout: 5 * time.Second,
-		},
-	}
+	mixpanelClient = mixpanel.NewFromClient(newMixpanelHTTPClient(), mixpanelToken, "https://analytics.okteto.com")
+}
 
-	mixpanelClient = mixpanel.NewFromClient(c, mixpanelToken, "https://analytics.okteto.com")
+// newMixpanelHTTPClient returns the HTTP client used to send analytics. It honors
+// HTTPS_PROXY / NO_PROXY, so users who can only reach the internet through a proxy
+// still send events. Events are sent while the command runs, so after a request
+// times out the next ones are skipped for a while (analyticsTransport).
+func newMixpanelHTTPClient() *http.Client {
+	return &http.Client{
+		Timeout:   time.Second * 5,
+		Transport: newAnalyticsTransport(analyticsConnectTimeout, analyticsSkipWindow),
+	}
 }
 
 // TrackNamespace sends a tracking event to mixpanel when the user changes a namespace
@@ -240,7 +248,20 @@ func track(event string, success bool, props map[string]any) {
 	if !analyticsEnabled() {
 		return
 	}
+	if props == nil {
+		props = map[string]any{}
+	}
+	addTrackProperties(props, success)
 
+	e := &mixpanel.Event{Properties: props}
+	if err := mixpanelClient.Track(getTrackID(), event, e); err != nil {
+		oktetoLog.Infof("Failed to send analytics: %s", err)
+	}
+}
+
+// addTrackProperties adds the properties track() sends on every event.
+// Must only be called after analyticsEnabled() returns true.
+func addTrackProperties(props map[string]any, success bool) {
 	// record the origin so events from nested okteto deploys and manifest dependencies ("okteto-deploy") can be told apart
 	origin := config.GetDeployOrigin()
 
@@ -254,9 +275,6 @@ func track(event string, success bool, props map[string]any) {
 		mpOS = "Linux"
 	}
 
-	if props == nil {
-		props = map[string]any{}
-	}
 	props["$os"] = mpOS
 	props["version"] = config.VersionString
 	props["machine_id"] = get().MachineID
@@ -277,11 +295,6 @@ func track(event string, success bool, props map[string]any) {
 
 	props["context"] = okteto.GetContext().CompanyName
 	props["isTrial"] = okteto.GetContext().IsTrial
-
-	e := &mixpanel.Event{Properties: props}
-	if err := mixpanelClient.Track(getTrackID(), event, e); err != nil {
-		oktetoLog.Infof("Failed to send analytics: %s", err)
-	}
 }
 
 func disabledByOktetoAdmin() bool {

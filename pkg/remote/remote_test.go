@@ -20,6 +20,7 @@ import (
 	"maps"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/moby/buildkit/frontend/dockerfile/instructions"
@@ -221,6 +222,340 @@ func TestExtraHosts(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// runWithClusterMetadata runs a remote build against an installation with the
+// metadata, and returns the options it builds with and its Dockerfile
+func runWithClusterMetadata(t *testing.T, metadata types.ClusterMetadata) (*types.BuildOptions, string) {
+	t.Helper()
+	originalStore := okteto.CurrentStore
+	t.Cleanup(func() { okteto.CurrentStore = originalStore })
+	okteto.CurrentStore = &okteto.ContextStore{
+		CurrentContext: "test",
+		Contexts: map[string]*okteto.Context{
+			"test": {Name: "https://okteto.okteto.example.com", Namespace: "namespace"},
+		},
+	}
+	fs := afero.NewMemMapFs()
+	usersClient := client.NewFakeUsersClient(&types.User{})
+	usersClient.ClusterMetadata = metadata
+	var got *types.BuildOptions
+	var dockerfile []byte
+	rdc := Runner{
+		builder: fakeBuilder{
+			assertOptions: func(o *types.BuildOptions) {
+				got = o
+				var err error
+				dockerfile, err = afero.ReadFile(fs, o.File)
+				require.NoError(t, err)
+			},
+		},
+		fs:                   fs,
+		workingDirectoryCtrl: filesystem.NewFakeWorkingDirectoryCtrl(filepath.Clean("/")),
+		temporalCtrl:         filesystem.NewTemporalDirectoryCtrl(fs),
+		oktetoClientProvider: client.NewFakeOktetoClientProvider(&client.FakeOktetoClient{Users: usersClient}),
+		ioCtrl:               io.NewIOController(),
+		getEnviron: func() []string {
+			return []string{}
+		},
+		generateSocketName: fakeNameGenerator{name: "test"}.GenerateName,
+	}
+
+	err := rdc.Run(context.Background(), &Params{
+		Manifest: &model.Manifest{Deploy: &model.DeployInfo{Image: "test-image"}},
+	})
+
+	require.NoError(t, err)
+	require.NotNil(t, got)
+	return got, string(dockerfile)
+}
+
+func TestRunPassesTheInternalAPIIPWithoutMappingAHostname(t *testing.T) {
+	got, dockerfile := runWithClusterMetadata(t, types.ClusterMetadata{InternalAPIIP: "10.20.30.40"})
+
+	require.Contains(t, dockerfile, `ENV OKTETO_INTERNAL_API_IP="10.20.30.40"`)
+	require.Empty(t, got.ExtraHosts)
+}
+
+func TestRunPassesAnIPv6InternalAPIIP(t *testing.T) {
+	got, dockerfile := runWithClusterMetadata(t, types.ClusterMetadata{InternalAPIIP: "fd00::1"})
+
+	require.Contains(t, dockerfile, `ENV OKTETO_INTERNAL_API_IP="fd00::1"`)
+	require.Empty(t, got.ExtraHosts)
+}
+
+func TestRunDoesNotPassAnInvalidInternalAPIIP(t *testing.T) {
+	got, dockerfile := runWithClusterMetadata(t, types.ClusterMetadata{InternalAPIIP: "10.20.30.40\nRUN id"})
+
+	require.Contains(t, dockerfile, `ENV OKTETO_INTERNAL_API_IP=""`)
+	require.Empty(t, got.ExtraHosts)
+}
+
+func TestInternalAPIIP(t *testing.T) {
+	tests := []struct {
+		name     string
+		expected string
+		metadata types.ClusterMetadata
+	}{
+		{
+			name:     "IPv4",
+			metadata: types.ClusterMetadata{InternalAPIIP: "10.20.30.40"},
+			expected: "10.20.30.40",
+		},
+		{
+			name:     "IPv6",
+			metadata: types.ClusterMetadata{InternalAPIIP: "fd00:0::1"},
+			expected: "fd00::1",
+		},
+		{
+			name:     "without IP",
+			metadata: types.ClusterMetadata{},
+			expected: "",
+		},
+		{
+			name:     "IPv6 in brackets",
+			metadata: types.ClusterMetadata{InternalAPIIP: "[fd00::1]"},
+			expected: "",
+		},
+		{
+			name:     "not an IP",
+			metadata: types.ClusterMetadata{InternalAPIIP: "okteto-api.okteto"},
+			expected: "",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.expected, internalAPIIP(tt.metadata))
+		})
+	}
+}
+
+var testFileSecret = FileSecret{ID: "catalog-secret-variables-token", Path: "/run/secrets/catalog-secret-variables/token"}
+
+func TestRunPassesTheSecretsToBuildKitAsTheyAre(t *testing.T) {
+	originalStore := okteto.CurrentStore
+	t.Cleanup(func() { okteto.CurrentStore = originalStore })
+	okteto.CurrentStore = &okteto.ContextStore{
+		CurrentContext: "test",
+		Contexts:       map[string]*okteto.Context{"test": {Namespace: "namespace"}},
+	}
+	fs := afero.NewMemMapFs()
+	var opts *types.BuildOptions
+	rdc := Runner{
+		builder:              fakeBuilder{assertOptions: func(o *types.BuildOptions) { opts = o }},
+		fs:                   fs,
+		workingDirectoryCtrl: filesystem.NewFakeWorkingDirectoryCtrl(filepath.Clean("/")),
+		temporalCtrl:         filesystem.NewTemporalDirectoryCtrl(fs),
+		oktetoClientProvider: client.NewFakeOktetoClientProvider(&client.FakeOktetoClient{Users: client.NewFakeUsersClient(&types.User{})}),
+		ioCtrl:               io.NewIOController(),
+		getEnviron:           func() []string { return []string{} },
+		generateSocketName:   fakeNameGenerator{name: "test"}.GenerateName,
+	}
+
+	err := rdc.Run(context.Background(), &Params{
+		Manifest: &model.Manifest{Deploy: &model.DeployInfo{}},
+		Secrets:  []FileSecret{testFileSecret},
+	})
+
+	require.NoError(t, err)
+	require.Equal(t, []string{"id=catalog-secret-variables-token,src=/run/secrets/catalog-secret-variables/token"}, opts.RawSecrets)
+	require.NotContains(t, strings.Join(opts.Secrets, " "), testFileSecret.ID)
+}
+
+func TestRunPassesTheContextValuesAsBuildSecrets(t *testing.T) {
+	originalStore := okteto.CurrentStore
+	t.Cleanup(func() { okteto.CurrentStore = originalStore })
+	okteto.CurrentStore = &okteto.ContextStore{
+		CurrentContext: "test",
+		Contexts:       map[string]*okteto.Context{"test": {Namespace: "namespace", Token: "context-value-0123"}},
+	}
+	fs := afero.NewMemMapFs()
+	var opts *types.BuildOptions
+	rdc := Runner{
+		builder:              fakeBuilder{assertOptions: func(o *types.BuildOptions) { opts = o }},
+		fs:                   fs,
+		workingDirectoryCtrl: filesystem.NewFakeWorkingDirectoryCtrl(filepath.Clean("/")),
+		temporalCtrl:         filesystem.NewTemporalDirectoryCtrl(fs),
+		oktetoClientProvider: client.NewFakeOktetoClientProvider(&client.FakeOktetoClient{Users: client.NewFakeUsersClient(&types.User{})}),
+		ioCtrl:               io.NewIOController(),
+		getEnviron:           func() []string { return []string{} },
+		generateSocketName:   fakeNameGenerator{name: "test"}.GenerateName,
+	}
+
+	err := rdc.Run(context.Background(), &Params{
+		Manifest:     &model.Manifest{Deploy: &model.DeployInfo{}},
+		CommandFlags: []string{"--name 'test'", "--var 'A=value-4567'"},
+	})
+
+	require.NoError(t, err)
+	require.NotContains(t, strings.Join(opts.BuildArgs, " "), "context-value-0123")
+	require.Equal(t, map[string][]byte{
+		"OKTETO_REMOTE_RUN_TOKEN": []byte("context-value-0123"),
+		"OKTETO_REMOTE_RUN_FLAGS": []byte("--name 'test' --var 'A=value-4567'"),
+	}, opts.InMemorySecrets)
+}
+
+// The command flags reach the RUN as a build secret, which isn't part of BuildKit's cache key, so only the cache
+// invalidation key tells a cached test run apart from one with other variables
+func TestRunCacheInvalidationKeyChangesWithTheCommandFlags(t *testing.T) {
+	originalStore := okteto.CurrentStore
+	t.Cleanup(func() { okteto.CurrentStore = originalStore })
+	okteto.CurrentStore = &okteto.ContextStore{
+		CurrentContext: "test",
+		Contexts:       map[string]*okteto.Context{"test": {Namespace: "namespace", Token: "context-value-0123"}},
+	}
+	fs := afero.NewMemMapFs()
+	var cacheKeys []string
+	rdc := Runner{
+		builder: fakeBuilder{assertOptions: func(o *types.BuildOptions) {
+			cacheKeys = append(cacheKeys, buildArgValue(o.BuildArgs, constants.OktetoInvalidateCacheEnvVar))
+		}},
+		fs:                   fs,
+		workingDirectoryCtrl: filesystem.NewFakeWorkingDirectoryCtrl(filepath.Clean("/")),
+		temporalCtrl:         filesystem.NewTemporalDirectoryCtrl(fs),
+		oktetoClientProvider: client.NewFakeOktetoClientProvider(&client.FakeOktetoClient{Users: client.NewFakeUsersClient(&types.User{})}),
+		ioCtrl:               io.NewIOController(),
+		getEnviron:           func() []string { return []string{} },
+		generateSocketName:   fakeNameGenerator{name: "test"}.GenerateName,
+	}
+
+	for _, flags := range []string{"--var 'A=1'", "--var 'A=2'", "--var 'A=1'"} {
+		err := rdc.Run(context.Background(), &Params{
+			Manifest:             &model.Manifest{Deploy: &model.DeployInfo{}},
+			CacheInvalidationKey: "const",
+			CommandFlags:         []string{flags},
+		})
+		require.NoError(t, err)
+	}
+
+	require.Len(t, cacheKeys, 3)
+	require.NotEqual(t, cacheKeys[0], cacheKeys[1])
+	require.Equal(t, cacheKeys[0], cacheKeys[2])
+}
+
+func TestRunHashesTheValuesIntoARandomCacheKey(t *testing.T) {
+	originalStore := okteto.CurrentStore
+	t.Cleanup(func() { okteto.CurrentStore = originalStore })
+	okteto.CurrentStore = &okteto.ContextStore{
+		CurrentContext: "test",
+		Contexts:       map[string]*okteto.Context{"test": {Namespace: "namespace", Token: "context-value-0123"}},
+	}
+	fs := afero.NewMemMapFs()
+	var cacheKey string
+	rdc := Runner{
+		builder: fakeBuilder{assertOptions: func(o *types.BuildOptions) {
+			cacheKey = buildArgValue(o.BuildArgs, constants.OktetoInvalidateCacheEnvVar)
+		}},
+		fs:                   fs,
+		workingDirectoryCtrl: filesystem.NewFakeWorkingDirectoryCtrl(filepath.Clean("/")),
+		temporalCtrl:         filesystem.NewTemporalDirectoryCtrl(fs),
+		oktetoClientProvider: client.NewFakeOktetoClientProvider(&client.FakeOktetoClient{Users: client.NewFakeUsersClient(&types.User{})}),
+		ioCtrl:               io.NewIOController(),
+		getEnviron:           func() []string { return []string{} },
+		generateSocketName:   fakeNameGenerator{name: "test"}.GenerateName,
+	}
+
+	err := rdc.Run(context.Background(), &Params{
+		Manifest:     &model.Manifest{Deploy: &model.DeployInfo{}},
+		CommandFlags: []string{"--var 'A=1'"},
+	})
+
+	require.NoError(t, err)
+	require.Regexp(t, "^[0-9a-f]{64}$", cacheKey)
+}
+
+// buildArgValue returns the value of the build arg name, or "" when it isn't set
+func buildArgValue(buildArgs []string, name string) string {
+	for _, arg := range buildArgs {
+		if value, ok := strings.CutPrefix(arg, name+"="); ok {
+			return value
+		}
+	}
+	return ""
+}
+
+func TestCacheInvalidationKeyChangesWithTheValues(t *testing.T) {
+	require.Equal(t, cacheInvalidationKey("const", "a", "--var 'A=1'"), cacheInvalidationKey("const", "a", "--var 'A=1'"))
+	require.NotEqual(t, cacheInvalidationKey("const", "a", "--var 'A=1'"), cacheInvalidationKey("const", "a", "--var 'A=2'"))
+}
+
+// remoteRunSecretMounts returns the ids and targets of the secrets the RUN that runs remote-run mounts
+func remoteRunSecretMounts(t *testing.T, dockerfile []byte) map[string]string {
+	t.Helper()
+	result, err := parser.Parse(bytes.NewReader(dockerfile))
+	require.NoError(t, err)
+	stages, _, err := instructions.Parse(result.AST, nil)
+	require.NoError(t, err)
+
+	var runs []*instructions.RunCommand
+	for _, stage := range stages {
+		for _, cmd := range stage.Commands {
+			run, ok := cmd.(*instructions.RunCommand)
+			if ok && strings.Contains(strings.Join(run.CmdLine, " "), "okteto remote-run") {
+				runs = append(runs, run)
+			}
+		}
+	}
+	require.Len(t, runs, 1)
+	// BuildKit reads the mount options when it expands the RUN
+	require.NoError(t, runs[0].Expand(func(word string) (string, error) { return word, nil }))
+
+	mounts := map[string]string{}
+	for _, m := range instructions.GetMounts(runs[0]) {
+		if m.Type == instructions.MountTypeSecret {
+			mounts[m.CacheID] = m.Target
+		}
+	}
+	return mounts
+}
+
+func createTestDockerfile(t *testing.T, secrets []FileSecret) []byte {
+	t.Helper()
+	fs := afero.NewMemMapFs()
+	rdc := Runner{
+		fs:                   fs,
+		workingDirectoryCtrl: filesystem.NewFakeWorkingDirectoryCtrl(filepath.Clean("/")),
+		getEnviron:           func() []string { return []string{} },
+		ioCtrl:               io.NewIOController(),
+		generateSocketName:   fakeNameGenerator{name: "okteto-socket.sock"}.GenerateName,
+	}
+	dockerfileName, err := rdc.createDockerfile("/test", &Params{
+		BaseImage:      "alpine",
+		DockerfileName: "Dockerfile",
+		Command:        DeployCommand,
+		Manifest:       &model.Manifest{Name: "test"},
+		Secrets:        secrets,
+	})
+	require.NoError(t, err)
+	dockerfile, err := afero.ReadFile(fs, dockerfileName)
+	require.NoError(t, err)
+	return dockerfile
+}
+
+func TestCreateDockerfileMountsTheSecretsOnTheRemoteRunRun(t *testing.T) {
+	dockerfile := createTestDockerfile(t, []FileSecret{testFileSecret})
+
+	expected := map[string]string{
+		"known_hosts":                        "",
+		constants.OktetoSshAgentSocketEnvVar: "",
+		tokenSecretID:                        "",
+		commandFlagsSecretID:                 "",
+		"catalog-secret-variables-token":     "",
+	}
+	require.Equal(t, expected, remoteRunSecretMounts(t, dockerfile))
+	require.NotContains(t, string(dockerfile), testFileSecret.Path)
+}
+
+func TestCreateDockerfileWithoutSecretsMountsOnlyTheSSHOnes(t *testing.T) {
+	dockerfile := createTestDockerfile(t, nil)
+
+	expected := map[string]string{
+		"known_hosts":                        "",
+		constants.OktetoSshAgentSocketEnvVar: "",
+		tokenSecretID:                        "",
+		commandFlagsSecretID:                 "",
+	}
+	require.Equal(t, expected, remoteRunSecretMounts(t, dockerfile))
+}
+
 func TestCreateDockerfile(t *testing.T) {
 	originalStore := okteto.CurrentStore
 	defer func() { okteto.CurrentStore = originalStore }()
@@ -281,11 +616,13 @@ func TestCreateDockerfile(t *testing.T) {
 					OktetoCommandSpecificEnvVars: map[string]string{
 						constants.OktetoIsPreviewEnvVar: "true",
 					},
-					DockerfileName:   "Dockerfile.deploy",
-					Command:          "deploy",
-					SSHAgentHostname: "ssh-agent.default.svc.cluster.local",
-					SSHAgentPort:     "3000",
-					CommandFlags:     []string{"--name \"test\""},
+					DockerfileName:         "Dockerfile.deploy",
+					Command:                "deploy",
+					GitCredentialsEndpoint: testGitCredentialsEndpoint,
+					SSHAgentHostname:       "ssh-agent.default.svc.cluster.local",
+					SSHAgentPort:           "3000",
+					CommandFlags:           []string{"--name \"test\""},
+					InternalAPIIP:          "10.20.30.40",
 				},
 			},
 			expected: expected{
@@ -303,7 +640,6 @@ COPY --from=okteto-cli /usr/local/bin/* /okteto/bin/
 ENV OKTETO_DEPLOY_REMOTE true
 ARG OKTETO_NAMESPACE
 ARG OKTETO_CONTEXT
-ARG OKTETO_TOKEN
 ARG OKTETO_ACTION_NAME
 ARG OKTETO_TLS_CERT_BASE64
 ARG INTERNAL_SERVER_NAME
@@ -333,20 +669,26 @@ ENV OKTETO_DEPENDENCY_DATABASE_VARIABLE_USERNAME="dependency_user"
 
 ENV OKTETO_SSH_AGENT_HOSTNAME="ssh-agent.default.svc.cluster.local"
 ENV OKTETO_SSH_AGENT_PORT="3000"
+ENV OKTETO_INTERNAL_API_IP="10.20.30.40"
 
 ARG OKTETO_GIT_COMMIT
 ARG OKTETO_GIT_BRANCH
 ARG OKTETO_INVALIDATE_CACHE
 
 RUN echo "$OKTETO_INVALIDATE_CACHE" > /etc/.oktetocachekey
-RUN okteto registrytoken install --force --log-output=json
+RUN /okteto/bin/okteto registrytoken install --force --log-output=json
+RUN /okteto/bin/okteto git-credential install --system --log-output=plain || true
+ARG OKTETO_GIT_CREDENTIALS_ENDPOINT
 
 RUN \
   \
   --mount=type=secret,id=known_hosts \
   --mount=type=secret,id=OKTETO_SSH_AGENT_SOCKET,env=SSH_AUTH_SOCK \
+  --mount=type=secret,id=OKTETO_REMOTE_RUN_TOKEN,env=OKTETO_TOKEN \
+  --mount=type=secret,id=OKTETO_REMOTE_RUN_FLAGS,env=OKTETO_REMOTE_RUN_FLAGS \
   mkdir -p $HOME/.ssh && echo "UserKnownHostsFile=/run/secrets/known_hosts $HOME/.ssh/known_hosts" >> $HOME/.ssh/config && \
-  /okteto/bin/okteto remote-run deploy --log-output=json --server-name="$INTERNAL_SERVER_NAME" --name "test"
+  eval "set -- $OKTETO_REMOTE_RUN_FLAGS" && unset OKTETO_REMOTE_RUN_FLAGS && \
+  /okteto/bin/okteto remote-run deploy --log-output=json --server-name="$INTERNAL_SERVER_NAME" "$@"
 
 
 
@@ -371,11 +713,13 @@ COPY --from=runner /etc/.oktetocachekey .oktetocachekey
 						model.OktetoDevGatewayNameEnvVar:      "dev-gateway",
 						model.OktetoDevGatewayNamespaceEnvVar: "gateway-ns",
 					},
-					DockerfileName:   "Dockerfile.test",
-					Command:          "test",
-					SSHAgentHostname: "ssh-agent.default.svc.cluster.local",
-					SSHAgentPort:     "3000",
-					CommandFlags:     []string{"--name \"test\""},
+					DockerfileName:         "Dockerfile.test",
+					Command:                "test",
+					GitCredentialsEndpoint: testGitCredentialsEndpoint,
+					SSHAgentHostname:       "ssh-agent.default.svc.cluster.local",
+					SSHAgentPort:           "3000",
+					InternalAPIIP:          "10.20.30.40",
+					CommandFlags:           []string{"--name \"test\""},
 					Artifacts: []model.Artifact{
 						{
 							Path:        "coverage.txt",
@@ -403,7 +747,6 @@ COPY --from=okteto-cli /usr/local/bin/* /okteto/bin/
 ENV OKTETO_DEPLOY_REMOTE true
 ARG OKTETO_NAMESPACE
 ARG OKTETO_CONTEXT
-ARG OKTETO_TOKEN
 ARG OKTETO_ACTION_NAME
 ARG OKTETO_TLS_CERT_BASE64
 ARG INTERNAL_SERVER_NAME
@@ -437,20 +780,26 @@ ENV OKTETO_DEPENDENCY_DATABASE_VARIABLE_USERNAME="dependency_user"
 
 ENV OKTETO_SSH_AGENT_HOSTNAME="ssh-agent.default.svc.cluster.local"
 ENV OKTETO_SSH_AGENT_PORT="3000"
+ENV OKTETO_INTERNAL_API_IP="10.20.30.40"
 
 ARG OKTETO_GIT_COMMIT
 ARG OKTETO_GIT_BRANCH
 ARG OKTETO_INVALIDATE_CACHE
 
 RUN echo "$OKTETO_INVALIDATE_CACHE" > /etc/.oktetocachekey
-RUN okteto registrytoken install --force --log-output=json
+RUN /okteto/bin/okteto registrytoken install --force --log-output=json
+RUN /okteto/bin/okteto git-credential install --system --log-output=plain || true
+ARG OKTETO_GIT_CREDENTIALS_ENDPOINT
 
 RUN \
   \
   --mount=type=secret,id=known_hosts \
   --mount=type=secret,id=OKTETO_SSH_AGENT_SOCKET,env=SSH_AUTH_SOCK \
+  --mount=type=secret,id=OKTETO_REMOTE_RUN_TOKEN,env=OKTETO_TOKEN \
+  --mount=type=secret,id=OKTETO_REMOTE_RUN_FLAGS,env=OKTETO_REMOTE_RUN_FLAGS \
   mkdir -p $HOME/.ssh && echo "UserKnownHostsFile=/run/secrets/known_hosts $HOME/.ssh/known_hosts" >> $HOME/.ssh/config && \
-  /okteto/bin/okteto remote-run test --log-output=json --server-name="$INTERNAL_SERVER_NAME" --name "test" || true
+  eval "set -- $OKTETO_REMOTE_RUN_FLAGS" && unset OKTETO_REMOTE_RUN_FLAGS && \
+  /okteto/bin/okteto remote-run test --log-output=json --server-name="$INTERNAL_SERVER_NAME" "$@" || true
 
 RUN mkdir -p /okteto/artifacts
 
@@ -484,6 +833,8 @@ COPY --from=runner /okteto/artifacts/ /
 					OktetoCommandSpecificEnvVars: map[string]string{},
 					DockerfileName:               "Dockerfile.deploy",
 					Command:                      "deploy",
+					GitCredentialsEndpoint:       testGitCredentialsEndpoint,
+					InternalAPIIP:                "10.20.30.40",
 					CommandFlags:                 []string{"--name \"test\""},
 				},
 			},
@@ -502,7 +853,6 @@ COPY --from=okteto-cli /usr/local/bin/* /okteto/bin/
 ENV OKTETO_DEPLOY_REMOTE true
 ARG OKTETO_NAMESPACE
 ARG OKTETO_CONTEXT
-ARG OKTETO_TOKEN
 ARG OKTETO_ACTION_NAME
 ARG OKTETO_TLS_CERT_BASE64
 ARG INTERNAL_SERVER_NAME
@@ -522,20 +872,26 @@ WORKDIR /okteto/src
 
 ENV OKTETO_SSH_AGENT_HOSTNAME=""
 ENV OKTETO_SSH_AGENT_PORT=""
+ENV OKTETO_INTERNAL_API_IP="10.20.30.40"
 
 ARG OKTETO_GIT_COMMIT
 ARG OKTETO_GIT_BRANCH
 ARG OKTETO_INVALIDATE_CACHE
 
 RUN echo "$OKTETO_INVALIDATE_CACHE" > /etc/.oktetocachekey
-RUN okteto registrytoken install --force --log-output=json
+RUN /okteto/bin/okteto registrytoken install --force --log-output=json
+RUN /okteto/bin/okteto git-credential install --system --log-output=plain || true
+ARG OKTETO_GIT_CREDENTIALS_ENDPOINT
 
 RUN \
   \
   --mount=type=secret,id=known_hosts \
   --mount=type=secret,id=OKTETO_SSH_AGENT_SOCKET,env=SSH_AUTH_SOCK \
+  --mount=type=secret,id=OKTETO_REMOTE_RUN_TOKEN,env=OKTETO_TOKEN \
+  --mount=type=secret,id=OKTETO_REMOTE_RUN_FLAGS,env=OKTETO_REMOTE_RUN_FLAGS \
   mkdir -p $HOME/.ssh && echo "UserKnownHostsFile=/run/secrets/known_hosts $HOME/.ssh/known_hosts" >> $HOME/.ssh/config && \
-  /okteto/bin/okteto remote-run deploy --log-output=json --server-name="$INTERNAL_SERVER_NAME" --name "test"
+  eval "set -- $OKTETO_REMOTE_RUN_FLAGS" && unset OKTETO_REMOTE_RUN_FLAGS && \
+  /okteto/bin/okteto remote-run deploy --log-output=json --server-name="$INTERNAL_SERVER_NAME" "$@"
 
 
 
@@ -618,6 +974,232 @@ func TestDockerfileWithCache(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, ok, "Expected cache mount pattern not found: %s", pattern)
 	}
+}
+
+func TestDockerfileKeepsTheTestNameInTheRemoteRunCommand(t *testing.T) {
+	fs := afero.NewMemMapFs()
+	rdc := Runner{
+		fs:                   fs,
+		workingDirectoryCtrl: filesystem.NewFakeWorkingDirectoryCtrl(filepath.Clean("/")),
+		getEnviron:           func() []string { return []string{} },
+		ioCtrl:               io.NewIOController(),
+		generateSocketName:   fakeNameGenerator{name: "okteto-socket.sock"}.GenerateName,
+	}
+	dockerfileName, err := rdc.createDockerfile("/test", &Params{
+		DockerfileName: "Dockerfile",
+		Command:        TestCommand,
+		TestName:       "my test",
+		Manifest:       &model.Manifest{Name: "test"},
+	})
+	require.NoError(t, err)
+	dockerfile, err := afero.ReadFile(fs, dockerfileName)
+	require.NoError(t, err)
+
+	require.Contains(t, string(dockerfile), `remote-run test --log-output=json --server-name="$INTERNAL_SERVER_NAME" --name 'my test' "$@" || true`)
+}
+
+// testGitCredentialsEndpoint is the URL Okteto gives the Git credential helper in these tests
+const (
+	testGitCredentialsEndpoint   = "https://okteto-internal-api.okteto.example.com:8443/internal/git/credentials"
+	testGitCredentialsIPEndpoint = "https://10.20.30.40:8443/internal/git/credentials"
+)
+
+func TestRunPassesTheGitCredentialsEndpointOfTheInstaller(t *testing.T) {
+	buildArgs := runRemoteDeploy(t, testGitCredentialsEndpoint, types.ClusterMetadata{GitCredentialsEndpoint: "https://metadata.example.com/internal/git/credentials"})
+
+	require.Contains(t, buildArgs, "OKTETO_GIT_CREDENTIALS_ENDPOINT="+testGitCredentialsEndpoint)
+}
+
+func TestRunPassesTheGitCredentialsEndpointOfTheClusterMetadata(t *testing.T) {
+	buildArgs := runRemoteDeploy(t, "", types.ClusterMetadata{GitCredentialsEndpoint: testGitCredentialsEndpoint})
+
+	require.Contains(t, buildArgs, "OKTETO_GIT_CREDENTIALS_ENDPOINT="+testGitCredentialsEndpoint)
+}
+
+func TestRunInstallsTheGitCredentialHelperForAnEndpointWithTheInternalAPIIP(t *testing.T) {
+	_, dockerfile := runWithClusterMetadata(t, types.ClusterMetadata{GitCredentialsEndpoint: testGitCredentialsIPEndpoint})
+
+	require.Contains(t, dockerfile, "RUN /okteto/bin/okteto git-credential install --system --log-output=plain || true")
+}
+
+func TestRunIgnoresAGitCredentialsEndpointSetAfterTheCommandReadIt(t *testing.T) {
+	// a --var, a .env file or an Okteto Variable sets it when the command loads them
+	t.Setenv(constants.OktetoGitCredentialsEndpointEnvVar, "https://var.example.com/internal/git/credentials")
+
+	buildArgs := runRemoteDeploy(t, "", types.ClusterMetadata{GitCredentialsEndpoint: testGitCredentialsEndpoint})
+
+	require.Contains(t, buildArgs, "OKTETO_GIT_CREDENTIALS_ENDPOINT="+testGitCredentialsEndpoint)
+}
+
+func TestGitCredentialsEndpointFromEnv(t *testing.T) {
+	t.Setenv(constants.OktetoGitCredentialsEndpointEnvVar, testGitCredentialsEndpoint)
+
+	require.Equal(t, testGitCredentialsEndpoint, GitCredentialsEndpointFromEnv())
+}
+
+// runRemoteDeploy runs a remote deploy with the installer's Git credentials endpoint on an installation with the given
+// metadata, and returns the build args it sends
+func runRemoteDeploy(t *testing.T, installerEndpoint string, metadata types.ClusterMetadata) []string {
+	t.Helper()
+	originalStore := okteto.CurrentStore
+	t.Cleanup(func() { okteto.CurrentStore = originalStore })
+	okteto.CurrentStore = &okteto.ContextStore{
+		CurrentContext: "test",
+		Contexts: map[string]*okteto.Context{
+			"test": {
+				Namespace: "namespace",
+			},
+		},
+	}
+	users := client.NewFakeUsersClient(&types.User{})
+	users.ClusterMetadata = metadata
+	fs := afero.NewMemMapFs()
+	var buildArgs []string
+	rdc := Runner{
+		builder: fakeBuilder{assertOptions: func(o *types.BuildOptions) {
+			buildArgs = o.BuildArgs
+		}},
+		fs:                   fs,
+		workingDirectoryCtrl: filesystem.NewFakeWorkingDirectoryCtrl(filepath.Clean("/")),
+		temporalCtrl:         filesystem.NewTemporalDirectoryCtrl(fs),
+		oktetoClientProvider: client.NewFakeOktetoClientProvider(&client.FakeOktetoClient{
+			Users: users,
+		}),
+		ioCtrl: io.NewIOController(),
+		getEnviron: func() []string {
+			return []string{}
+		},
+		generateSocketName: fakeNameGenerator{name: "test"}.GenerateName,
+	}
+
+	err := rdc.Run(context.Background(), &Params{
+		Manifest:               &model.Manifest{Deploy: &model.DeployInfo{Image: "test-image"}},
+		GitCredentialsEndpoint: installerEndpoint,
+	})
+
+	require.NoError(t, err)
+	return buildArgs
+}
+
+func TestGitCredentialsEndpoint(t *testing.T) {
+	tests := []struct {
+		name              string
+		installerEndpoint string
+		metadata          types.ClusterMetadata
+		expected          string
+	}{
+		{
+			name:              "the installer's endpoint wins",
+			installerEndpoint: testGitCredentialsEndpoint,
+			metadata:          types.ClusterMetadata{GitCredentialsEndpoint: "https://metadata.example.com/internal/git/credentials"},
+			expected:          testGitCredentialsEndpoint,
+		},
+		{
+			name:     "the cluster metadata's endpoint for runs started outside the installer",
+			metadata: types.ClusterMetadata{GitCredentialsEndpoint: testGitCredentialsEndpoint},
+			expected: testGitCredentialsEndpoint,
+		},
+		{
+			name: "no endpoint when the installation gives none",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.expected, gitCredentialsEndpoint(tt.installerEndpoint, tt.metadata))
+		})
+	}
+}
+
+func TestDockerfileWithoutGitCredentialHelper(t *testing.T) {
+	t.Setenv(constants.OktetoDisableGitCredentialHelperEnvVar, "true")
+
+	d := createDeployDockerfile(t, testGitCredentialsEndpoint, okteto.InternalAPI{IP: "10.20.30.40"})
+
+	require.NotContains(t, d, "git-credential")
+	require.NotContains(t, d, constants.OktetoGitCredentialsEndpointEnvVar)
+	require.Contains(t, d, "RUN /okteto/bin/okteto registrytoken install --force --log-output=json")
+}
+
+func TestDockerfileWithoutGitCredentialsEndpoint(t *testing.T) {
+	d := createDeployDockerfile(t, "", okteto.InternalAPI{IP: "10.20.30.40"})
+
+	require.NotContains(t, d, "git-credential")
+	require.NotContains(t, d, constants.OktetoGitCredentialsEndpointEnvVar)
+	require.Contains(t, d, "RUN /okteto/bin/okteto registrytoken install --force --log-output=json")
+}
+
+func TestDockerfileWithoutInternalAPIIP(t *testing.T) {
+	d := createDeployDockerfile(t, testGitCredentialsEndpoint, okteto.InternalAPI{Hostname: "okteto.okteto.example.com"})
+
+	require.NotContains(t, d, "git-credential")
+	require.NotContains(t, d, constants.OktetoGitCredentialsEndpointEnvVar)
+	require.Contains(t, d, "RUN /okteto/bin/okteto registrytoken install --force --log-output=json")
+}
+
+func TestDockerfileWithGitCredentialHelperForAnEndpointWithTheInternalAPIIP(t *testing.T) {
+	d := createDeployDockerfile(t, testGitCredentialsIPEndpoint, okteto.InternalAPI{Hostname: "okteto.okteto.example.com"})
+
+	require.Contains(t, d, "RUN /okteto/bin/okteto git-credential install --system --log-output=plain || true")
+	require.Contains(t, d, constants.OktetoGitCredentialsEndpointEnvVar)
+}
+
+func TestDockerfileWithGitCredentialHelperForAnIPv6InternalAPIIP(t *testing.T) {
+	d := createDeployDockerfile(t, testGitCredentialsEndpoint, okteto.InternalAPI{IP: "fd00::1"})
+
+	require.Contains(t, d, "RUN /okteto/bin/okteto git-credential install --system --log-output=plain || true")
+	require.Contains(t, d, constants.OktetoGitCredentialsEndpointEnvVar)
+}
+
+func TestDockerfileWithGitCredentialHelperForAnEndpointWithAnIPv6InternalAPIIP(t *testing.T) {
+	d := createDeployDockerfile(t, "https://[fd00::1]:8443/internal/git/credentials", okteto.InternalAPI{Hostname: "okteto.okteto.example.com"})
+
+	require.Contains(t, d, "RUN /okteto/bin/okteto git-credential install --system --log-output=plain || true")
+	require.Contains(t, d, constants.OktetoGitCredentialsEndpointEnvVar)
+}
+
+func TestDockerfileWithoutInternalAPIHostnameForAnEndpointWithTheInternalAPIIP(t *testing.T) {
+	d := createDeployDockerfile(t, testGitCredentialsIPEndpoint, okteto.InternalAPI{IP: "10.20.30.40"})
+
+	require.NotContains(t, d, "git-credential")
+	require.NotContains(t, d, constants.OktetoGitCredentialsEndpointEnvVar)
+	require.Contains(t, d, "RUN /okteto/bin/okteto registrytoken install --force --log-output=json")
+}
+
+func TestDockerfileWithoutAnHTTPSGitCredentialsEndpoint(t *testing.T) {
+	d := createDeployDockerfile(t, "http://okteto-internal-api.okteto.example.com:8080/internal/git/credentials", okteto.InternalAPI{IP: "10.20.30.40"})
+
+	require.NotContains(t, d, "git-credential")
+	require.NotContains(t, d, constants.OktetoGitCredentialsEndpointEnvVar)
+}
+
+// createDeployDockerfile returns the Dockerfile that a remote deploy generates with the given Git credentials
+// endpoint, internal IP of the API and hostname of the internal API
+func createDeployDockerfile(t *testing.T, gitCredentialsEndpoint string, api okteto.InternalAPI) string {
+	t.Helper()
+	fs := afero.NewMemMapFs()
+	rdc := Runner{
+		fs:                   fs,
+		workingDirectoryCtrl: filesystem.NewFakeWorkingDirectoryCtrl(filepath.Clean("/")),
+		getEnviron: func() []string {
+			return []string{}
+		},
+		ioCtrl:             io.NewIOController(),
+		generateSocketName: fakeNameGenerator{name: "okteto-socket.sock"}.GenerateName,
+	}
+
+	dockerfileName, err := rdc.createDockerfile("/test", &Params{
+		DockerfileName:         "Dockerfile.deploy",
+		Command:                "deploy",
+		Manifest:               &model.Manifest{Name: "test-manifest"},
+		GitCredentialsEndpoint: gitCredentialsEndpoint,
+		InternalAPIIP:          api.IP,
+		InternalAPIHostname:    api.Hostname,
+	})
+
+	require.NoError(t, err)
+	d, err := afero.ReadFile(fs, dockerfileName)
+	require.NoError(t, err)
+	return string(d)
 }
 
 // envFromDockerfile returns the value BuildKit gives to each ENV instruction of the Dockerfile

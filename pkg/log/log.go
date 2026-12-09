@@ -70,15 +70,16 @@ type logger struct {
 	out    *logrus.Logger
 	file   *logrus.Entry
 
-	buf      *bytes.Buffer
-	replacer *strings.Replacer
-	spinner  *spinnerLogger
+	buf     *bytes.Buffer
+	spinner *spinnerLogger
 
 	stage      string
 	outputMode string
 
 	maskedWords []string
-	isMasked    bool
+	// masked is the copy of maskedWords that EnableMasking takes
+	masked   []string
+	isMasked bool
 
 	// mu guards stage, buf and the masking fields: dependencies deployed in parallel log at the same time
 	mu sync.RWMutex
@@ -264,12 +265,16 @@ func Fatalf(format string, args ...interface{}) {
 
 // Yellow writes a line in yellow
 func Yellow(format string, args ...interface{}) {
-	log.writer.Yellow(format, args...)
+	msg := fmt.Sprintf(format, args...)
+	msg = redactMessage(msg)
+	log.writer.Yellow("%s", msg)
 }
 
 // Green writes a line in green
 func Green(format string, args ...interface{}) {
-	log.writer.Green(format, args...)
+	msg := fmt.Sprintf(format, args...)
+	msg = redactMessage(msg)
+	log.writer.Green("%s", msg)
 }
 
 // BlueString returns a string in blue
@@ -289,12 +294,16 @@ func BlueBackgroundString(format string, args ...interface{}) string {
 
 // Success prints a message with the success symbol first, and the text in green
 func Success(format string, args ...interface{}) {
-	log.writer.Success(format, args...)
+	msg := fmt.Sprintf(format, args...)
+	msg = redactMessage(msg)
+	log.writer.Success("%s", msg)
 }
 
 // Information prints a message with the information symbol first, and the text in blue
 func Information(format string, args ...interface{}) {
-	log.writer.Information(format, args...)
+	msg := fmt.Sprintf(format, args...)
+	msg = redactMessage(msg)
+	log.writer.Information("%s", msg)
 }
 
 // Question prints a message with the question symbol first, and the text in magenta
@@ -304,17 +313,23 @@ func Question(format string, args ...interface{}) error {
 
 // Warning prints a message with the warning symbol first, and the text in yellow
 func Warning(format string, args ...interface{}) {
-	log.writer.Warning(format, args...)
+	msg := fmt.Sprintf(format, args...)
+	msg = redactMessage(msg)
+	log.writer.Warning("%s", msg)
 }
 
 // FWarning prints a message with the warning symbol first, and the text in yellow to a specific writer
 func FWarning(w io.Writer, format string, args ...interface{}) {
-	log.writer.FWarning(w, format, args...)
+	msg := fmt.Sprintf(format, args...)
+	msg = redactMessage(msg)
+	log.writer.FWarning(w, "%s", msg)
 }
 
 // Hint prints a message with the text in blue
 func Hint(format string, args ...interface{}) {
-	log.writer.Hint(format, args...)
+	msg := fmt.Sprintf(format, args...)
+	msg = redactMessage(msg)
+	log.writer.Hint("%s", msg)
 }
 
 // Fail prints a message with the error symbol first, and the text in red
@@ -397,15 +412,7 @@ func EnableMasking() {
 	log.mu.Lock()
 	defer log.mu.Unlock()
 	log.isMasked = true
-	sort.Slice(log.maskedWords, func(i, j int) bool {
-		return len(log.maskedWords[i]) > len(log.maskedWords[j])
-	})
-	oldnew := []string{}
-	for _, maskWord := range log.maskedWords {
-		oldnew = append(oldnew, maskWord)
-		oldnew = append(oldnew, "***")
-	}
-	log.replacer = strings.NewReplacer(oldnew...)
+	log.masked = append([]string(nil), log.maskedWords...)
 }
 
 // DisableMasking will stop redacting secrets and vars
@@ -419,9 +426,52 @@ func redactMessage(message string) string {
 	log.mu.RLock()
 	defer log.mu.RUnlock()
 	if log.isMasked {
-		return log.replacer.Replace(message)
+		return mask(message, log.masked)
 	}
 	return message
+}
+
+// mask replaces the masked values and the GitHub tokens in message with "***". It finds
+// both in the original message and masks the union of what they cover: a value that holds
+// a token is masked whole, and a value that is part of a token, such as "github" in
+// "github_pat_…", doesn't break the token's shape and leave the rest of it in the clear.
+func mask(message string, values []string) string {
+	spans := githubTokenPattern.FindAllStringIndex(message, -1)
+	for _, value := range values {
+		if value == "" {
+			continue
+		}
+		for start := 0; ; {
+			i := strings.Index(message[start:], value)
+			if i < 0 {
+				break
+			}
+			spans = append(spans, []int{start + i, start + i + len(value)})
+			start += i + len(value)
+		}
+	}
+	if len(spans) == 0 {
+		return message
+	}
+	sort.Slice(spans, func(i, j int) bool { return spans[i][0] < spans[j][0] })
+
+	var sb strings.Builder
+	written := 0
+	start, end := spans[0][0], spans[0][1]
+	for _, span := range spans[1:] {
+		if span[0] < end {
+			end = max(end, span[1])
+			continue
+		}
+		sb.WriteString(message[written:start])
+		sb.WriteString("***")
+		written = end
+		start, end = span[0], span[1]
+	}
+	sb.WriteString(message[written:start])
+	sb.WriteString("***")
+	sb.WriteString(message[end:])
+	return sb.String()
 }
 
 // GetOutputBuffer returns a copy of the buffer of the running command.
@@ -434,7 +484,9 @@ func GetOutputBuffer() *bytes.Buffer {
 
 // AddToBuffer logs into the buffer but does not print anything
 func AddToBuffer(level, format string, args ...interface{}) {
-	log.writer.AddToBuffer(level, format, args...)
+	msg := fmt.Sprintf(format, args...)
+	msg = redactMessage(msg)
+	log.writer.AddToBuffer(level, "%s", msg)
 }
 
 func loadBool(env string) bool {

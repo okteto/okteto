@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/okteto/okteto/pkg/build/buildkit"
+	"github.com/okteto/okteto/pkg/catalog"
 	buildCmd "github.com/okteto/okteto/pkg/cmd/build"
 	"github.com/okteto/okteto/pkg/deployable"
 	oktetoErrors "github.com/okteto/okteto/pkg/errors"
@@ -212,6 +213,13 @@ func TestGetCommandFlags(t *testing.T) {
 			assert.Equal(t, tt.expected, flags)
 		})
 	}
+}
+
+func TestGetVarFlagsLeavesOutTheName(t *testing.T) {
+	flags, err := GetVarFlags([]string{"A=multi word value", "B=1"})
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"--var 'A=multi word value' --var B=1"}, flags)
 }
 
 func Test_newRemoteDeployer(t *testing.T) {
@@ -558,4 +566,34 @@ func TestDeployRemoteForwardsTheCatalogSecretVariablesToRemoteRun(t *testing.T) 
 		`--catalog-secret-variables-endpoint https://okteto.example/internal/catalog/secret-variables`,
 	}
 	require.Equal(t, expected, params.CommandFlags)
+	require.Equal(t, []remote.FileSecret{{ID: catalog.SecretVariablesTokenSecretID, Path: "/run/secrets/catalog-secret-variables/token"}}, params.Secrets)
+}
+
+func TestDeployRemoteForwardsTheGitCredentialsEndpointToRemoteRun(t *testing.T) {
+	manifest := &model.Manifest{
+		Deploy: &model.DeployInfo{
+			Commands: []model.DeployCommand{{Name: "command 1", Command: "test-command"}},
+		},
+	}
+	var params *remote.Params
+	runner := &fakeRemoteRunner{}
+	runner.On("Run", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		params = args.Get(1).(*remote.Params)
+	}).Return(nil)
+	rd := &remoteDeployer{
+		runner:               runner,
+		workdirCtrl:          fakefs.NewFakeWorkingDirectoryCtrl("/path/to/manifest"),
+		getBuildEnvVars:      func() map[string]string { return nil },
+		getDependencyEnvVars: func(environGetter) map[string]string { return nil },
+	}
+	opts := &Options{
+		Name:                   "test",
+		Manifest:               manifest,
+		GitCredentialsEndpoint: "https://okteto-internal-api.okteto.example:8443/internal/git/credentials",
+	}
+
+	err := rd.Deploy(context.Background(), opts)
+
+	require.NoError(t, err)
+	require.Equal(t, "https://okteto-internal-api.okteto.example:8443/internal/git/credentials", params.GitCredentialsEndpoint)
 }

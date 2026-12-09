@@ -37,7 +37,7 @@ orbs:
 executors:
   golang-ci:
     docker:
-      - image: okteto/golang-ci:2.10.5@sha256:ca0da30ad764a002f7b34e66bbad8329d0b4b3931f92ff621faba71581fb0e01
+      - image: okteto/golang-ci:2.10.6@sha256:90e378271d4c503bcff4fad15ba7b73d63d12fe8552389392d17a784f3824716
     environment:
       OKTETO_CONTEXT: https://okteto.integration.dev.okteto.net
       OKTETO_APPS_SUBDOMAIN: integration.dev.okteto.net
@@ -171,6 +171,7 @@ jobs:
           command: |
             export OKTETO_PATH=$(pwd)/artifacts/bin/okteto-Linux-x86_64
             $(pwd)/artifacts/bin/okteto-Linux-x86_64 context use $OKTETO_CONTEXT --token ${OKTETO_API_INTEGRATION_TOKEN}
+            export OKTETO_TOKEN=${OKTETO_API_INTEGRATION_TOKEN}
             make integration-actions
 
   e2e-build:

@@ -53,6 +53,7 @@ import (
 	modelutils "github.com/okteto/okteto/pkg/model/utils"
 	"github.com/okteto/okteto/pkg/okteto"
 	oktetoPath "github.com/okteto/okteto/pkg/path"
+	"github.com/okteto/okteto/pkg/remote"
 	"github.com/okteto/okteto/pkg/repository"
 	"github.com/okteto/okteto/pkg/types"
 	"github.com/okteto/okteto/pkg/validator"
@@ -104,6 +105,9 @@ type Options struct {
 	// catalogSecretVariablesToForward are the catalog secret variables remote-run gets the values of. They are empty
 	// when the deploy commands need none
 	catalogSecretVariablesToForward catalog.SecretVariables
+	// GitCredentialsEndpoint is the URL the Git credential helper gets the credentials from that Okteto sets on its
+	// installer. It is read from the env before any variable is loaded
+	GitCredentialsEndpoint string
 }
 
 type builderInterface interface {
@@ -148,7 +152,7 @@ type Command struct {
 	// isWithinPreview reports whether the deploy runs inside a preview environment. It is true when the
 	// preview platform env var is set or when the active namespace is a preview (e.g. after `okteto ns use`).
 	isWithinPreview bool
-	// workflowID correlates the deploy_started and deploy_completed events of this deploy. It is the
+	// workflowID correlates the deploy_started and Deploy events of this deploy. It is the
 	// backend-injected OKTETO_WORKFLOW_ID when present, or a generated UUID otherwise.
 	workflowID string
 	// onCleanUp is a list of functions to be executed when the execution is interrupted. This is a hack
@@ -223,6 +227,7 @@ $ okteto deploy --no-build=true`,
 				return fmt.Errorf("'dependencies' is only supported in contexts that have Okteto installed")
 			}
 
+			options.GitCredentialsEndpoint = remote.GitCredentialsEndpointFromEnv()
 			if err := readCatalogSecretVariablesAndSetVariables(options, os.Setenv); err != nil {
 				return err
 			}

@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/okteto/okteto/pkg/constants"
+	"github.com/stretchr/testify/require"
 	"golang.org/x/oauth2"
 )
 
@@ -223,6 +224,66 @@ func TestBackgroundContextWithHttpClient(t *testing.T) {
 			if insecureSkipVerify != tt.expected {
 				t.Errorf("got %t, want %t", insecureSkipVerify, tt.expected)
 			}
+		})
+	}
+}
+
+// newTestOktetoHttpClientTransport returns the transport under the oauth2 and
+// version layers of a client built for a context without a certificate
+func newTestOktetoHttpClientTransport(t *testing.T, noProxy bool) *http.Transport {
+	t.Helper()
+	t.Setenv(constants.OktetoFolderEnvVar, t.TempDir())
+	httpClient, _, err := newOktetoHttpClient("https://okteto.example", "token", "graphql", noProxy)
+	require.NoError(t, err)
+	versioned, ok := httpClient.Transport.(*VersionedTransport)
+	require.True(t, ok)
+	oauth2Transport, ok := versioned.RoundTripper.(*oauth2.Transport)
+	require.True(t, ok)
+	transport, ok := oauth2Transport.Base.(*http.Transport)
+	require.True(t, ok)
+	return transport
+}
+
+func TestNewOktetoHttpClientUsesTheProxyEnvVars(t *testing.T) {
+	transport := newTestOktetoHttpClientTransport(t, false)
+
+	require.NotNil(t, transport.Proxy)
+}
+
+func TestNewOktetoHttpClientWithoutProxyIgnoresTheProxyEnvVars(t *testing.T) {
+	transport := newTestOktetoHttpClientTransport(t, true)
+
+	require.Nil(t, transport.Proxy)
+}
+
+func TestWithoutProxy(t *testing.T) {
+	cfg := &ClientCfg{}
+
+	WithoutProxy()(cfg)
+
+	require.True(t, cfg.NoProxy)
+}
+
+func TestSameHostRedirect(t *testing.T) {
+	tests := []struct {
+		expected error
+		name     string
+		next     string
+	}{
+		{name: "same host", next: "https://okteto.example.com/graphql", expected: nil},
+		{name: "same host in other case", next: "https://Okteto.Example.com/graphql", expected: nil},
+		{name: "same host with the default port", next: "https://okteto.example.com:443/graphql", expected: nil},
+		{name: "another host", next: "https://login.example.org/", expected: http.ErrUseLastResponse},
+		{name: "from https to http", next: "http://okteto.example.com/graphql", expected: http.ErrUseLastResponse},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			first, err := http.NewRequest(http.MethodPost, "https://okteto.example.com/graphql", nil)
+			require.NoError(t, err)
+			next, err := http.NewRequest(http.MethodPost, tt.next, nil)
+			require.NoError(t, err)
+
+			require.Equal(t, tt.expected, sameHostRedirect(next, []*http.Request{first}))
 		})
 	}
 }

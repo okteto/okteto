@@ -14,21 +14,26 @@
 package up
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/okteto/okteto/internal/test"
 	"github.com/okteto/okteto/internal/test/client"
+	"github.com/okteto/okteto/pkg/build"
 	buildCmd "github.com/okteto/okteto/pkg/cmd/build"
 	"github.com/okteto/okteto/pkg/constants"
 	"github.com/okteto/okteto/pkg/env"
 	oktetoErrors "github.com/okteto/okteto/pkg/errors"
+	oktetoLog "github.com/okteto/okteto/pkg/log"
 	"github.com/okteto/okteto/pkg/model"
 	"github.com/okteto/okteto/pkg/model/forward"
 	"github.com/okteto/okteto/pkg/okteto"
 	"github.com/okteto/okteto/pkg/types"
+	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -456,6 +461,57 @@ func TestSetSyncDefaultsByDevModeError(t *testing.T) {
 	require.Equal(t, *dev, expectedDev)
 }
 
+// captureHybridModeWarning resets the hybrid mode warning so each test starts a new command, and returns the plain logs
+func captureHybridModeWarning(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	hybridModeDeprecationWarningOnce = sync.Once{}
+	out := &bytes.Buffer{}
+	oktetoLog.Init(logrus.WarnLevel)
+	oktetoLog.SetOutputFormat(oktetoLog.PlainFormat)
+	oktetoLog.SetOutput(out)
+	t.Cleanup(func() {
+		hybridModeDeprecationWarningOnce = sync.Once{}
+		oktetoLog.Init(logrus.WarnLevel)
+	})
+	return out
+}
+
+func TestWarnIfHybridModeWarnsInHybridMode(t *testing.T) {
+	out := captureHybridModeWarning(t)
+
+	warnIfHybridMode(&model.Dev{Mode: constants.OktetoHybridModeFieldValue})
+
+	require.Equal(t, "WARNING: "+hybridModeDeprecatedWarning+"\n", out.String())
+}
+
+func TestWarnIfHybridModeWarnsOnceWhenCalledSeveralTimes(t *testing.T) {
+	out := captureHybridModeWarning(t)
+	dev := &model.Dev{Mode: constants.OktetoHybridModeFieldValue}
+
+	warnIfHybridMode(dev)
+	warnIfHybridMode(dev)
+	warnIfHybridMode(dev)
+
+	require.Equal(t, "WARNING: "+hybridModeDeprecatedWarning+"\n", out.String())
+}
+
+func TestWarnIfHybridModeDoesNotWarnInSyncMode(t *testing.T) {
+	out := captureHybridModeWarning(t)
+
+	warnIfHybridMode(&model.Dev{Mode: constants.OktetoSyncModeFieldValue})
+
+	require.Empty(t, out.String())
+}
+
+func TestWarnIfHybridModeKeepsWarningAfterASyncModeDev(t *testing.T) {
+	out := captureHybridModeWarning(t)
+
+	warnIfHybridMode(&model.Dev{Mode: constants.OktetoSyncModeFieldValue})
+	warnIfHybridMode(&model.Dev{Mode: constants.OktetoHybridModeFieldValue})
+
+	require.Equal(t, "WARNING: "+hybridModeDeprecatedWarning+"\n", out.String())
+}
+
 func TestUpdateKubetoken(t *testing.T) {
 	tt := []struct {
 		expected    error
@@ -650,4 +706,69 @@ func (fb *fakeBuilder) GetSvcToBuildFromRegex(_ *model.Manifest, _ model.ImageFr
 }
 func (*fakeBuilder) GetConnector() buildCmd.BuildkitConnector {
 	return nil
+}
+
+func TestResolveAutocreateImageFailsWithoutImageAndSameNameBuild(t *testing.T) {
+	dev := &model.Dev{Name: "api", Autocreate: true}
+	manifest := &model.Manifest{
+		Build: build.ManifestBuild{
+			"other": {Context: "."},
+		},
+		Dev: model.ManifestDevs{"api": dev},
+	}
+
+	err := resolveAutocreateImage(manifest, "api")
+
+	var userErr oktetoErrors.UserError
+	require.ErrorAs(t, err, &userErr)
+	require.Contains(t, userErr.E.Error(), "'image' is required for development container 'api'")
+	require.Contains(t, userErr.Hint, "define a 'build' entry with the same name as the development container")
+	require.Contains(t, userErr.Hint, "https://www.okteto.com/docs/reference/okteto-manifest/#image-string-optional")
+	require.Empty(t, dev.Image)
+}
+
+func TestResolveAutocreateImageUsesSameNameBuild(t *testing.T) {
+	dev := &model.Dev{Name: "my-api", Autocreate: true}
+	manifest := &model.Manifest{
+		Build: build.ManifestBuild{
+			"my-api": {Context: "."},
+		},
+		Dev: model.ManifestDevs{"my-api": dev},
+	}
+
+	require.NoError(t, resolveAutocreateImage(manifest, "my-api"))
+	require.Equal(t, "${OKTETO_BUILD_MY_API_IMAGE}", dev.Image)
+}
+
+func TestResolveAutocreateImageKeepsExplicitImage(t *testing.T) {
+	dev := &model.Dev{Name: "api", Autocreate: true, Image: "python:alpine"}
+	manifest := &model.Manifest{
+		Dev: model.ManifestDevs{"api": dev},
+	}
+
+	require.NoError(t, resolveAutocreateImage(manifest, "api"))
+	require.Equal(t, "python:alpine", dev.Image)
+}
+
+func TestResolveAutocreateImageSucceedsWithoutAutocreate(t *testing.T) {
+	dev := &model.Dev{Name: "api"}
+	manifest := &model.Manifest{
+		Dev: model.ManifestDevs{"api": dev},
+	}
+
+	require.NoError(t, resolveAutocreateImage(manifest, "api"))
+	require.Empty(t, dev.Image)
+}
+
+func TestResolveAutocreateImageUsesManifestKeyWhenDevNameDiffers(t *testing.T) {
+	dev := &model.Dev{Name: "backend", Autocreate: true}
+	manifest := &model.Manifest{
+		Build: build.ManifestBuild{
+			"api": {Context: "."},
+		},
+		Dev: model.ManifestDevs{"api": dev},
+	}
+
+	require.NoError(t, resolveAutocreateImage(manifest, "api"))
+	require.Equal(t, "${OKTETO_BUILD_API_IMAGE}", dev.Image)
 }

@@ -244,7 +244,7 @@ func (pc *Command) ExecuteDeployPipeline(ctx context.Context, opts *DeployOption
 		}
 		pc.analyticsTracker.TrackDeployPipelineTriggered(ctx, analytics.DeployPipelineTriggeredMetadata{
 			WorkflowID: opts.WorkflowID,
-			// parent_workflow_id is sourced only from the backend-injected env var; opts.ParentWorkflowID
+			// parentWorkflowID is sourced only from the backend-injected env var; opts.ParentWorkflowID
 			// is the GraphQL mutation argument and is intentionally not used for the analytics event.
 			ParentWorkflowID: os.Getenv(constants.OktetoParentWorkflowIDEnvVar),
 			RepoURL:          opts.Repository,
@@ -370,7 +370,7 @@ func (pc *Command) deployPipeline(ctx context.Context, opts *DeployOptions, out 
 		}
 		pipelineOpts.WorkflowID = opts.WorkflowID
 		pipelineOpts.ParentWorkflowID = opts.ParentWorkflowID
-		oktetoLog.Infof("deploy pipeline %s defined on file='%s' repository=%s branch=%s on namespace=%s", opts.Name, opts.File, opts.Repository, opts.Branch, opts.Namespace)
+		oktetoLog.Infof("deploy pipeline %s defined on file='%s' repository=%s branch=%s on namespace=%s", opts.Name, opts.File, repository.NewRepository(opts.Repository).GetAnonymizedRepo(), opts.Branch, opts.Namespace)
 
 		resp, err = pc.okClient.Pipeline().Deploy(ctx, pipelineOpts)
 		exit <- err

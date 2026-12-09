@@ -22,7 +22,7 @@ dev:
     autocreate: true
 test:
   unit:
-    image: okteto/golang-ci:2.10.5@sha256:ca0da30ad764a002f7b34e66bbad8329d0b4b3931f92ff621faba71581fb0e01
+    image: okteto/golang-ci:2.10.6@sha256:90e378271d4c503bcff4fad15ba7b73d63d12fe8552389392d17a784f3824716
     artifacts:
       - coverage.txt
       - coverage.html
