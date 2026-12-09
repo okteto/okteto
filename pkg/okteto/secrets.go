@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	dockertypes "github.com/docker/cli/cli/config/types"
 	dockercredentials "github.com/docker/docker-credential-helpers/credentials"
@@ -137,6 +138,9 @@ type contextFileJSON struct {
 }
 
 const clusterInfoPathTemplate = "%s/clusterinfo"
+
+// clusterInfoTimeout bounds the cluster info request, so an endpoint that doesn't answer never holds a command back
+const clusterInfoTimeout = 3 * time.Second
 
 // GetContext returns the user context from Okteto API
 func (c *userClient) GetContext(ctx context.Context, ns string) (*types.UserContext, error) {
@@ -333,6 +337,9 @@ func (c *userClient) GetClusterInfo(ctx context.Context) (*types.ClusterInfo, er
 	if err != nil {
 		return nil, err
 	}
+
+	ctx, cancel := context.WithTimeout(ctx, clusterInfoTimeout)
+	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {
