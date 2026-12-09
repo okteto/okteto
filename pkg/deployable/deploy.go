@@ -247,8 +247,8 @@ func (r *DeployRunner) RunDeploy(ctx context.Context, params DeployParameters) e
 
 	defer r.CleanUp(ctx, nil)
 
-	// Token should be always masked from the logs
-	oktetoLog.AddMaskedWord(okteto.GetContext().Token)
+	// Tokens should be always masked from the logs
+	maskContextTokens()
 	keyValueVarParts := 2
 	for _, variable := range params.Variables {
 		varParts := strings.SplitN(variable, "=", keyValueVarParts)
