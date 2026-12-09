@@ -131,7 +131,7 @@ func main() {
 				ioController.SetOutputFormat(outputMode)
 			}
 			okteto.SetServerNameOverride(serverNameOverride)
-			ioController.Logger().Infof("started %s", strings.Join(os.Args, " "))
+			ioController.Logger().Infof("started %s", ccmd.CommandPath())
 
 			if k8sLogger.IsEnabled() {
 				cmdName, flags := getCurrentCmdWithUsedFlags(ccmd)
@@ -140,7 +140,7 @@ func main() {
 			}
 		},
 		PersistentPostRun: func(ccmd *cobra.Command, args []string) {
-			ioController.Logger().Infof("finished %s", strings.Join(os.Args, " "))
+			ioController.Logger().Infof("finished %s", ccmd.CommandPath())
 		},
 	}
 
@@ -217,7 +217,7 @@ func getCurrentCmdWithUsedFlags(cmd *cobra.Command) (string, string) {
 	var flags []string
 	cmd.Flags().Visit(func(f *pflag.Flag) {
 		if f.Changed {
-			flags = append(flags, fmt.Sprintf("--%s=%s", f.Name, f.Value))
+			flags = append(flags, "--"+f.Name)
 		}
 	})
 

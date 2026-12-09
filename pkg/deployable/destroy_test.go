@@ -25,6 +25,7 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
 // printingExecutor prints its output through the okteto logger, as the real
@@ -90,6 +91,30 @@ func TestRunDestroyMasksCommandOutput(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, out.String(), "token: ***")
 	assert.NotContains(t, out.String(), "platform-secret")
+}
+
+func TestRunDestroyMasksContextValues(t *testing.T) {
+	setFakeOktetoContext(t)
+	okteto.GetContext().Token = "context-value-0123"
+	okteto.GetContext().Cfg = &clientcmdapi.Config{
+		AuthInfos: map[string]*clientcmdapi.AuthInfo{"test": {Token: "cluster-value-4567"}},
+	}
+	out := captureLogOutput(t)
+
+	runner := &DestroyRunner{
+		Executor: printingExecutor{output: "values: context-value-0123 cluster-value-4567"},
+	}
+	// a canceled context keeps the platform environment request off the network
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := runner.RunDestroy(ctx, DestroyParameters{
+		Deployable: Entity{
+			Commands: []model.DeployCommand{{Name: "print", Command: "print"}},
+		},
+	})
+
+	require.NoError(t, err)
+	assert.Contains(t, out.String(), "values: *** ***")
 }
 
 type fakeDestroyExecutor struct {
