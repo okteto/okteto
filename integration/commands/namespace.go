@@ -55,6 +55,10 @@ func RunOktetoCreateNamespace(oktetoPath string, namespaceOpts *NamespaceOptions
 	log.Printf("Running: %s\n", cmd.String())
 	o, err := cmd.CombinedOutput()
 	if err != nil {
+		// the namespace already exists when only activating it failed
+		if strings.Contains(string(o), "failed to activate your new namespace") {
+			track(tracked.namespaces, namespaceOpts.Namespace, oktetoPath, namespaceOpts.Token)
+		}
 		return fmt.Errorf("%s %s: %s", oktetoPath, strings.Join(args, " "), string(o))
 	}
 

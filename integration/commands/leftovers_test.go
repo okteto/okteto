@@ -31,6 +31,8 @@ const (
 	fakeCLILogEnvVar = "OKTETO_TEST_FAKE_CLI_LOG"
 	// fakeCLIFailEnvVar makes the fake CLI exit with an error when its arguments start with the variable's value
 	fakeCLIFailEnvVar = "OKTETO_TEST_FAKE_CLI_FAIL"
+	// fakeCLIFailOutputEnvVar is what the fake CLI prints when it exits with an error
+	fakeCLIFailOutputEnvVar = "OKTETO_TEST_FAKE_CLI_FAIL_OUTPUT"
 )
 
 func TestMain(m *testing.M) {
@@ -51,6 +53,7 @@ func runFakeCLI(logPath string) int {
 		return 1
 	}
 	if failOn := os.Getenv(fakeCLIFailEnvVar); failOn != "" && strings.HasPrefix(args, failOn) {
+		fmt.Print(os.Getenv(fakeCLIFailOutputEnvVar))
 		return 1
 	}
 	return 0
@@ -140,6 +143,21 @@ func TestDeleteLeftoversSkipsANamespaceWhoseCreateFailed(t *testing.T) {
 
 	require.Equal(t, []string{
 		"namespace create owned-by-another-run -l debug token=token",
+	}, commandsRun())
+}
+
+func TestDeleteLeftoversDeletesANamespaceThatFailedToActivate(t *testing.T) {
+	oktetoPath, commandsRun := fakeCLI(t)
+	t.Setenv(fakeCLIFailEnvVar, "namespace create")
+	t.Setenv(fakeCLIFailOutputEnvVar, "x failed to activate your new namespace not-activated: context error")
+	require.Error(t, RunOktetoCreateNamespace(oktetoPath, &NamespaceOptions{Namespace: "not-activated", Token: "token"}))
+	t.Setenv(fakeCLIFailEnvVar, "")
+
+	DeleteLeftovers()
+
+	require.Equal(t, []string{
+		"namespace create not-activated -l debug token=token",
+		"namespace delete not-activated --wait=false token=token",
 	}, commandsRun())
 }
 
