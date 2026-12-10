@@ -37,7 +37,7 @@ orbs:
 executors:
   golang-ci:
     docker:
-      - image: okteto/golang-ci:2.10.6@sha256:90e378271d4c503bcff4fad15ba7b73d63d12fe8552389392d17a784f3824716
+      - image: okteto/golang-ci:2.11.0@sha256:8ffff4cf0ccf94726a3c29e5e822a0116e99b6a2898c40a9f267c6e3c2d17027
     environment:
       OKTETO_CONTEXT: https://okteto.integration.dev.okteto.net
       OKTETO_APPS_SUBDOMAIN: integration.dev.okteto.net
