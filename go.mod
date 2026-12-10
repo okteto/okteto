@@ -1,6 +1,6 @@
 module github.com/okteto/okteto
 
-go 1.27.4
+go 1.27.5
 
 // Keep using the macOS Keychain and the Windows certificate store when SSL_CERT_FILE or
 // SSL_CERT_DIR is set, as before Go 1.27.
