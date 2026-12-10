@@ -123,6 +123,7 @@ type Service struct {
 	StopGracePeriod int64                `yaml:"stop_grace_period,omitempty"`
 
 	Replicas     int32 `yaml:"replicas,omitempty"` // For okteto stack only
+	ReplicasSet  bool  `yaml:"-" json:"-"`         // true when replicas/scale/deploy.replicas was explicitly set in the source manifest
 	BackOffLimit int32 `yaml:"max_attempts,omitempty"`
 
 	Public bool `yaml:"public,omitempty"` // For okteto stack only
@@ -762,8 +763,9 @@ func (stack *Stack) mergeServices(otherStack *Stack) *Stack {
 		if svc.Workdir != "" {
 			resultSvc.Workdir = svc.Workdir
 		}
-		if svc.Replicas != 1 {
+		if svc.ReplicasSet || svc.Replicas != 1 {
 			resultSvc.Replicas = svc.Replicas
+			resultSvc.ReplicasSet = svc.ReplicasSet
 		}
 		if svc.StopGracePeriod != 0 {
 			resultSvc.StopGracePeriod = svc.StopGracePeriod

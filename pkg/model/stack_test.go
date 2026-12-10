@@ -857,6 +857,83 @@ func TestStack_Merge(t *testing.T) {
 	}
 }
 
+func TestStack_MergeReplicasExplicitOne(t *testing.T) {
+	baseManifest := []byte(`name: test
+services:
+  app:
+    image: okteto/app:1
+    replicas: 3
+`)
+	tests := []struct {
+		name         string
+		override     string
+		wantReplicas int32
+	}{
+		{
+			name: "explicit replicas 1 in override wins over base 3",
+			override: `name: test
+services:
+  app:
+    image: okteto/app:1
+    replicas: 1
+`,
+			wantReplicas: 1,
+		},
+		{
+			name: "explicit deploy.replicas 1 in override wins over base 3",
+			override: `name: test
+services:
+  app:
+    image: okteto/app:1
+    deploy:
+      replicas: 1
+`,
+			wantReplicas: 1,
+		},
+		{
+			name: "explicit scale 1 in override wins over base 3",
+			override: `name: test
+services:
+  app:
+    image: okteto/app:1
+    scale: 1
+`,
+			wantReplicas: 1,
+		},
+		{
+			name: "omitted replicas in override keeps base 3",
+			override: `name: test
+services:
+  app:
+    image: okteto/app:1
+`,
+			wantReplicas: 3,
+		},
+		{
+			name: "explicit replicas 2 in override wins over base 3",
+			override: `name: test
+services:
+  app:
+    image: okteto/app:1
+    replicas: 2
+`,
+			wantReplicas: 2,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			base, err := ReadStack(baseManifest, true)
+			require.NoError(t, err)
+			override, err := ReadStack([]byte(tt.override), true)
+			require.NoError(t, err)
+
+			result := base.Merge(override)
+
+			assert.Equal(t, tt.wantReplicas, result.Services["app"].Replicas)
+		})
+	}
+}
+
 func TestStack_MergeKeepsBaseVolumesAndEndpoints(t *testing.T) {
 	base := &Stack{
 		Volumes: map[string]*VolumeSpec{

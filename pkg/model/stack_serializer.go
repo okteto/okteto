@@ -460,6 +460,7 @@ func (serviceRaw *ServiceRaw) toService(svcName string, stack *Stack, topLevelSe
 	svc.Resources = unmarshalDeployResources(serviceRaw.Deploy, serviceRaw.Resources, serviceRaw.CpuCount, serviceRaw.Cpus, serviceRaw.MemLimit.Quantity, serviceRaw.MemReservation.Quantity)
 
 	svc.Replicas = unmarshalDeployReplicas(serviceRaw.Deploy, serviceRaw.Scale, serviceRaw.Replicas)
+	svc.ReplicasSet = serviceRaw.Replicas != nil || serviceRaw.Scale != nil || (serviceRaw.Deploy != nil && serviceRaw.Deploy.Replicas != nil)
 
 	svc.Image = serviceRaw.Image
 	svc.Build, err = serviceRaw.Build.toBuildInfo(topLevelSecrets)
