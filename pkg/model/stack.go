@@ -167,15 +167,16 @@ type Envs struct {
 	List env.Environment
 }
 type HealthCheck struct {
-	HTTP        *HTTPHealtcheck `yaml:"http,omitempty"`
-	Test        HealtcheckTest  `yaml:"test,omitempty"`
-	Interval    time.Duration   `yaml:"interval,omitempty"`
-	Timeout     time.Duration   `yaml:"timeout,omitempty"`
-	Retries     int             `yaml:"retries,omitempty"`
-	StartPeriod time.Duration   `yaml:"start_period,omitempty"`
-	Disable     bool            `yaml:"disable,omitempty"`
-	Liveness    bool            `yaml:"x-okteto-liveness,omitempty"`
-	Readiness   bool            `default:"true" yaml:"x-okteto-readiness,omitempty"`
+	HTTP          *HTTPHealtcheck `yaml:"http,omitempty"`
+	Test          HealtcheckTest  `yaml:"test,omitempty"`
+	Interval      time.Duration   `yaml:"interval,omitempty"`
+	Timeout       time.Duration   `yaml:"timeout,omitempty"`
+	Retries       int             `yaml:"retries,omitempty"`
+	StartPeriod   time.Duration   `yaml:"start_period,omitempty"`
+	Disable       bool            `yaml:"disable,omitempty"`
+	Liveness      bool            `yaml:"x-okteto-liveness,omitempty"`
+	Readiness     bool            `default:"true" yaml:"x-okteto-readiness,omitempty"`
+	startInterval time.Duration
 }
 
 type HTTPHealtcheck struct {

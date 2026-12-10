@@ -630,15 +630,16 @@ func (serviceRaw *ServiceRaw) toService(svcName string, stack *Stack, topLevelSe
 }
 
 type healthCheckunmarshaller struct {
-	HTTP        *HTTPHealtcheck `yaml:"http,omitempty"`
-	Readiness   *bool           `yaml:"x-okteto-readiness,omitempty"`
-	Test        HealtcheckTest  `yaml:"test,omitempty"`
-	Interval    time.Duration   `yaml:"interval,omitempty"`
-	Timeout     time.Duration   `yaml:"timeout,omitempty"`
-	StartPeriod time.Duration   `yaml:"start_period,omitempty"`
-	Retries     int             `yaml:"retries,omitempty"`
-	Disable     bool            `yaml:"disable,omitempty"`
-	Liveness    bool            `yaml:"x-okteto-liveness,omitempty"`
+	HTTP          *HTTPHealtcheck `yaml:"http,omitempty"`
+	Readiness     *bool           `yaml:"x-okteto-readiness,omitempty"`
+	Test          HealtcheckTest  `yaml:"test,omitempty"`
+	Interval      time.Duration   `yaml:"interval,omitempty"`
+	Timeout       time.Duration   `yaml:"timeout,omitempty"`
+	StartPeriod   time.Duration   `yaml:"start_period,omitempty"`
+	StartInterval time.Duration   `yaml:"start_interval,omitempty"`
+	Retries       int             `yaml:"retries,omitempty"`
+	Disable       bool            `yaml:"disable,omitempty"`
+	Liveness      bool            `yaml:"x-okteto-liveness,omitempty"`
 }
 
 // UnmarshalYAML Implements the Unmarshaler interface of the yaml pkg.
@@ -661,15 +662,16 @@ func (hc *HealthCheck) UnmarshalYAML(unmarshal func(interface{}) error) error {
 	}
 
 	*hc = HealthCheck{
-		HTTP:        rawHealthcheck.HTTP,
-		Test:        rawHealthcheck.Test,
-		Interval:    rawHealthcheck.Interval,
-		Timeout:     rawHealthcheck.Timeout,
-		Retries:     rawHealthcheck.Retries,
-		StartPeriod: rawHealthcheck.StartPeriod,
-		Disable:     rawHealthcheck.Disable,
-		Liveness:    rawHealthcheck.Liveness,
-		Readiness:   readiness,
+		HTTP:          rawHealthcheck.HTTP,
+		Test:          rawHealthcheck.Test,
+		Interval:      rawHealthcheck.Interval,
+		Timeout:       rawHealthcheck.Timeout,
+		Retries:       rawHealthcheck.Retries,
+		StartPeriod:   rawHealthcheck.StartPeriod,
+		startInterval: rawHealthcheck.StartInterval,
+		Disable:       rawHealthcheck.Disable,
+		Liveness:      rawHealthcheck.Liveness,
+		Readiness:     readiness,
 	}
 	return nil
 }
@@ -1527,6 +1529,9 @@ func getServiceNotSupportedFields(svcName string, svcInfo *ServiceRaw) []string 
 
 	if svcInfo.BlkioConfig != nil {
 		notSupported = append(notSupported, fmt.Sprintf("services[%s].blkio_config", svcName))
+	}
+	if svcInfo.Healthcheck != nil && svcInfo.Healthcheck.startInterval != 0 {
+		notSupported = append(notSupported, fmt.Sprintf("services[%s].healthcheck.start_interval", svcName))
 	}
 	if svcInfo.CpuPercent != nil {
 		notSupported = append(notSupported, fmt.Sprintf("services[%s].cpu_percent", svcName))
