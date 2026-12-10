@@ -30,6 +30,7 @@ import (
 
 	ps "github.com/mitchellh/go-ps"
 	"github.com/okteto/okteto/integration"
+	"github.com/okteto/okteto/integration/commands"
 	"github.com/okteto/okteto/pkg/model"
 	appsv1 "k8s.io/api/apps/v1"
 	"k8s.io/client-go/kubernetes"
@@ -105,6 +106,7 @@ func TestMain(m *testing.M) {
 	token = integration.GetToken()
 
 	exitCode := m.Run()
+	commands.DeleteLeftovers()
 	os.Exit(exitCode)
 }
 

@@ -30,6 +30,8 @@ type NamespaceOptions struct {
 	Namespace  string
 	OktetoHome string
 	Token      string
+	// NoWait makes okteto namespace delete return without waiting for the deletion to finish
+	NoWait bool
 }
 
 // RunOktetoCreateNamespace runs okteto namespace create
@@ -53,10 +55,16 @@ func RunOktetoCreateNamespace(oktetoPath string, namespaceOpts *NamespaceOptions
 	log.Printf("Running: %s\n", cmd.String())
 	o, err := cmd.CombinedOutput()
 	if err != nil {
+		// the namespace already exists when only activating it failed
+		if strings.Contains(string(o), "failed to activate your new namespace") {
+			track(tracked.namespaces, namespaceOpts.Namespace, oktetoPath, namespaceOpts.Token)
+		}
 		return fmt.Errorf("%s %s: %s", oktetoPath, strings.Join(args, " "), string(o))
 	}
 
 	log.Printf("create namespace output: \n%s\n", string(o))
+	// tracked only once created: a create that fails may be on a name another run already owns
+	track(tracked.namespaces, namespaceOpts.Namespace, oktetoPath, namespaceOpts.Token)
 
 	return nil
 }
@@ -87,6 +95,9 @@ func RunOktetoNamespaceSleep(oktetoPath string, namespaceOpts *NamespaceOptions)
 func RunOktetoDeleteNamespace(oktetoPath string, namespaceOpts *NamespaceOptions) error {
 	log.Printf("okteto namespace delete %s", namespaceOpts.Namespace)
 	deleteCMD := exec.Command(oktetoPath, "namespace", "delete", namespaceOpts.Namespace)
+	if namespaceOpts.NoWait {
+		deleteCMD.Args = append(deleteCMD.Args, "--wait=false")
+	}
 
 	deleteCMD.Env = os.Environ()
 	if v := os.Getenv(model.OktetoURLEnvVar); v != "" {
@@ -103,5 +114,6 @@ func RunOktetoDeleteNamespace(oktetoPath string, namespaceOpts *NamespaceOptions
 	if err != nil {
 		return fmt.Errorf("okteto namespace delete failed: %s - %w", string(o), err)
 	}
+	untrack(tracked.namespaces, namespaceOpts.Namespace)
 	return nil
 }

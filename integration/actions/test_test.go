@@ -43,6 +43,7 @@ func TestOktetoTestActions(t *testing.T) {
 	assert.NoError(t, err)
 
 	assert.NoError(t, executeOktetoTestAction(namespace, oktetoManifest))
+	assert.NoError(t, executeDeleteNamespaceAction(namespace))
 }
 
 func executeOktetoTestAction(namespace, oktetoManifest string) error {
