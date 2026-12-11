@@ -14,10 +14,38 @@
 package displayer
 
 import (
+	"bufio"
+	"context"
+	"errors"
 	"io"
+	"strings"
 
 	oktetoLog "github.com/okteto/okteto/pkg/log"
 )
+
+// readLines reads lines from r without a token size limit, invoking handle for
+// each line until EOF, error, or context cancellation.
+func readLines(ctx context.Context, r *bufio.Reader, handle func(string)) error {
+	for {
+		line, err := r.ReadString('\n')
+		if len(line) > 0 {
+			line = strings.TrimSuffix(line, "\n")
+			line = strings.TrimSuffix(line, "\r")
+			select {
+			case <-ctx.Done():
+				return nil
+			default:
+				handle(line)
+			}
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+	}
+}
 
 // Displayer displays the commands from another writer to stdout
 type Displayer interface {
