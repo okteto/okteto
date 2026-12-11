@@ -269,7 +269,7 @@ services:
 	if s.Services["vote"].Replicas != 2 {
 		t.Errorf("'vote.deploy.replicas' was not parsed: %+v", s)
 	}
-	if len(s.Services["vote"].Environment) != 3 {
+	if len(s.Services["vote"].Environment) != 4 {
 		t.Errorf("'vote.env' was not parsed: %+v", s)
 	}
 	for _, env := range s.Services["vote"].Environment {
@@ -278,6 +278,8 @@ services:
 		} else if env.Name == "OPTION_B" && env.Value == "Dogs" {
 			continue
 		} else if env.Name == "PWD" && env.Value == "hello" {
+			continue
+		} else if env.Name == "EMPTY_VAR" && env.Value == "" {
 			continue
 		} else {
 			t.Errorf("'vote.env' was not parsed correctly: %+v", s.Services["vote"].Environment)
