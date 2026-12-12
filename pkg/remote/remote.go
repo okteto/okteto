@@ -712,7 +712,7 @@ func createDockerignoreFileWithFilesystem(cwd, tmpDir string, rules []string, us
 			if err != nil {
 				return err
 			}
-			oktetoLog.Warning("Ignoring files through %s is deprecated and will be removed in future versions. Please use .oktetoignore. More info here: https://www.okteto.com/docs/core/remote-execution/#ignoring-files", oktetoDockerignoreName)
+			oktetoLog.Warning("Ignoring files through %s is deprecated and will be removed in future versions. Please use .oktetoignore. More info here: https://www.okteto.com/docs/reference/remote-execution/#ignoring-files", oktetoDockerignoreName)
 			dockerignoreContent = append(dockerignoreContent, []byte("\n")...)
 		}
 	}
