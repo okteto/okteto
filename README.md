@@ -17,7 +17,7 @@ This repository contains the `okteto` CLI. Developers, CI pipelines and agents u
 
 ## Develop with `okteto up`
 
-`okteto up` is the development workflow of the Okteto CLI. It replaces a Kubernetes deployment with a development container that includes your development tools (for example maven and jdk, or npm, python, the go compiler, debuggers, etc). The development container can use any [container image](https://okteto.com/docs/development/images/), and it inherits the secrets, configmaps, volumes and every other configuration value of the original deployment.
+`okteto up` is the development workflow of the Okteto CLI. It replaces a Kubernetes deployment with a development container that includes your development tools (for example maven and jdk, or npm, python, the go compiler, debuggers, etc). The development container can use any [container image](https://okteto.com/docs/application-environments/develop/#development-images), and it inherits the secrets, configmaps, volumes and every other configuration value of the original deployment.
 
 <img align="left" src="images/how-does-it-work.png" alt="How does it work">
 

@@ -137,7 +137,7 @@ func TestDeployAndDestroyOktetoManifestWithEnv(t *testing.T) {
 }
 
 // TestDeployVariablesOrder validates the order of precedence of the different Okteto Variable types as documented in:
-// https://www.okteto.com/docs/1.20/core/okteto-variables/#types-of-variables
+// https://www.okteto.com/docs/application-environments/okteto-variables/
 // Note: this test requires two variables configured in the Okteto UI Admin Variables:
 // 'CLI_TEST_MY_VAR4=admin' and 'CLI_TEST_MY_VAR5=admin'
 func TestDeployVariablesOrder(t *testing.T) {

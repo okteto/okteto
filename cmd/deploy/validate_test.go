@@ -62,7 +62,7 @@ func Test_validateAndSet(t *testing.T) {
 			variables: []string{"OKTETO_CONTEXT=value"},
 			expectedError: errors.UserError{
 				E:    fmt.Errorf("%s is %w.", "OKTETO_CONTEXT", validator.ErrReservedVariableName),
-				Hint: "See documentation for more info: https://www.okteto.com/docs/core/credentials/environment-variables/",
+				Hint: "See documentation for more info: https://www.okteto.com/docs/user-settings/variables/#reserved-variables",
 			},
 			expectedEnvs: map[string]string{},
 		},

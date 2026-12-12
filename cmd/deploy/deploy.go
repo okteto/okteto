@@ -69,7 +69,7 @@ const (
 	dependencyEnvVarPrefix = "OKTETO_DEPENDENCY_"
 	deployComposePhaseName = "compose"
 
-	localExecutionDeprecatedWarning = "Local execution is deprecated and will be removed in a future release.\n    Some Okteto features require remote execution and are not supported in local mode.\n    We recommend enabling remote execution for your deploy commands.\n    Learn more: https://www.okteto.com/docs/core/remote-execution"
+	localExecutionDeprecatedWarning = "Local execution is deprecated and will be removed in a future release.\n    Some Okteto features require remote execution and are not supported in local mode.\n    We recommend enabling remote execution for your deploy commands.\n    Learn more: https://www.okteto.com/docs/reference/remote-execution/"
 )
 
 var (
@@ -402,7 +402,7 @@ func (dc *Command) Run(ctx context.Context, deployOptions *Options) error {
 
 	topLevelGitDir, err := repository.FindTopLevelGitDir(cwd)
 	if err != nil {
-		oktetoLog.Warning("Repository not detected: the env vars '%s' and '%s' might not be available.\n    For more information, check out: https://www.okteto.com/docs/core/okteto-variables/#default-environment-variables", constants.OktetoGitBranchEnvVar, constants.OktetoGitCommitEnvVar)
+		oktetoLog.Warning("Repository not detected: the env vars '%s' and '%s' might not be available.\n    For more information, check out: https://www.okteto.com/docs/application-environments/okteto-variables/#default-environment-variables", constants.OktetoGitBranchEnvVar, constants.OktetoGitCommitEnvVar)
 	}
 
 	if topLevelGitDir != "" {
