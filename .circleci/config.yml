@@ -10,7 +10,7 @@ aliases:
   # Kept short because CircleCI's new config compiler (https://discuss.circleci.com/t/breaking-changes-config-compilation-updates-september-21-2026/54719) rejects overly long patterns.
   - &release-regex /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-(beta)\.(0|[1-9]\d*))?$/
   - &release-branch-regex /^release-\d+\.\d+$/
-  - &docker-login echo "$DOCKER_PASS" | docker login -u "$DOCKER_USER" --password-stdin
+  - &docker-login echo "$DOCKERHUB_PASSWORD" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
   - &github-packages-login echo "$GITHUB_PACKAGES_OKTETOBOT_TOKEN" | docker login ghcr.io -u "oktetobot" --password-stdin
   - &install-cli curl https://get.okteto.com -sSfL | sh
 
@@ -758,6 +758,7 @@ workflows:
       - push-image-master:
           context:
             - internal-tooling
+            - dockerhub
           requires:
             - build-binaries
           filters:
@@ -832,6 +833,7 @@ workflows:
       - push-image-dev:
           context:
             - internal-tooling
+            - dockerhub
           requires:
             - build-binaries
       - release-job:
@@ -868,6 +870,7 @@ workflows:
       - push-image-tag:
           context:
             - internal-tooling
+            - dockerhub
           requires:
             - build-binaries
           filters:
