@@ -39,7 +39,7 @@ require (
 	github.com/mholt/archives v0.1.5
 	github.com/mitchellh/go-homedir v1.1.0
 	github.com/mitchellh/go-ps v1.0.0
-	github.com/moby/buildkit v0.35.1
+	github.com/moby/buildkit v0.35.2
 	github.com/moby/patternmatcher v0.6.1
 	github.com/moby/term v0.5.2
 	github.com/opencontainers/go-digest v1.0.0
@@ -56,7 +56,7 @@ require (
 	github.com/src-d/enry/v2 v2.1.0
 	github.com/stern/stern v1.22.0
 	github.com/stretchr/testify v1.12.1
-	github.com/tonistiigi/fsutil v0.0.0-20261103125000-e075fd9305eb
+	github.com/tonistiigi/fsutil v0.0.0-20261209151937-4358837182c7
 	github.com/tonistiigi/units v0.0.0-20180711220420-6950e57a87ea
 	github.com/vbauerster/mpb/v7 v7.5.3
 	github.com/withfig/autocomplete-tools/packages/cobra v0.0.0-20211118163844-94616c903bcb
@@ -64,7 +64,7 @@ require (
 	golang.org/x/oauth2 v0.37.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/term v0.48.0
-	google.golang.org/grpc v1.85.0
+	google.golang.org/grpc v1.85.1
 	gopkg.in/natefinch/lumberjack.v2 v2.2.1
 	gopkg.in/yaml.v2 v2.4.0
 	gopkg.in/yaml.v3 v3.0.1
@@ -292,4 +292,4 @@ require (
 	sigs.k8s.io/yaml v1.6.0 // indirect
 )
 
-replace github.com/moby/buildkit => github.com/okteto/buildkit v0.35.2-0.20261127133601-44cd4a847058 // v0.35.1-okteto2
+replace github.com/moby/buildkit => github.com/okteto/buildkit v0.35.3-0.20261211085854-910dcae94f08 // v0.35.2-okteto1

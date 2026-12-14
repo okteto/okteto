@@ -72,7 +72,7 @@ func executeOktetoTestAction(namespace, oktetoManifest string) error {
 		return fmt.Errorf("filepath.Abs: %s", err)
 	}
 
-	command := exec.Command(testBinary, "", namespace, "", "", "", "VAR1=Hello", "", "", "")
+	command := exec.Command(testBinary, "", namespace, "", "", "", "VAR1=Hello", "", "", "", "")
 	command.Env = os.Environ()
 	command.Dir = filepath.Dir(oktetoManifest)
 	o, err = command.CombinedOutput()
