@@ -374,7 +374,7 @@ func TestDoBuild(t *testing.T) {
 				svcs: []string{"svc3"},
 			},
 			expected: expected{
-				err:      fmt.Errorf("test 'svc3' needs image '$OKTETO_BUILD_NOIMAGE_IMAGE' but it's not defined in the build section of the Okteto Manifest. See: https://www.okteto.com/docs/core/okteto-variables/#built-in-environment-variables-for-images-in-okteto-registry"),
+				err:      fmt.Errorf("test 'svc3' needs image '$OKTETO_BUILD_NOIMAGE_IMAGE' but it's not defined in the build section of the Okteto Manifest. See: https://www.okteto.com/docs/application-environments/okteto-variables/#built-in-environment-variables-for-images-in-okteto-registry"),
 				wasBuilt: false,
 			},
 		},
