@@ -618,7 +618,7 @@ workflows:
     when:
       not:
         or:
-          - equal: [scheduled_pipeline, << pipeline.trigger_source >>]
+          - equal: [schedule, << pipeline.trigger.type >>]
           # when workflows from GHA are triggered, do not re-trigger this workflow
           - equal: ["run-e2e-windows", << pipeline.parameters.GHA_Meta >>]
           - equal: ["run-e2e", << pipeline.parameters.GHA_Meta >>]
@@ -824,7 +824,7 @@ workflows:
   release-dev:
     when:
       and:
-        - equal: [scheduled_pipeline, << pipeline.trigger_source >>]
+        - equal: [schedule, << pipeline.trigger.type >>]
         - equal: ["release-dev", << pipeline.schedule.name >>]
     jobs:
       - build-binaries
@@ -846,7 +846,7 @@ workflows:
   release:
     when:
       not:
-        equal: [scheduled_pipeline, << pipeline.trigger_source >>]
+        equal: [schedule, << pipeline.trigger.type >>]
     jobs:
       - build-binaries:
           filters:
