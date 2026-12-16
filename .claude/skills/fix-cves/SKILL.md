@@ -91,7 +91,7 @@ Then list each CVE found with details:
   - kubectl: https://github.com/kubernetes/kubernetes/releases
   - helm: https://github.com/helm/helm/releases
   - kustomize: https://github.com/kubernetes-sigs/kustomize/releases
-  - git: https://mirrors.edge.kernel.org/pub/software/scm/git/
+  - git: https://cdn.kernel.org/pub/software/scm/git/
 - Update version ARG at top of Dockerfile (e.g., `ARG KUBECTL_VERSION=1.34.5`)
 - Follow version update policy above
 - **Check which Go built the new release** before taking it: download it and run `go version -m <binary>`. Don't take a build made with go1.27.0 to go1.27.3: they advertise ML-DSA in the TLS ClientHello, and some TLS-inspecting middleboxes reset those connections (golang/go#81199, fixed in go1.27.4). Leave such a binary on its current version and say why in the PR.
