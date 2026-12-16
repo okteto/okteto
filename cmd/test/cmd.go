@@ -400,7 +400,8 @@ func doRun(ctx context.Context, servicesToTest []string, options *Options, ioCtr
 
 		ctxCwd := path.Clean(path.Join(cwd, test.Context))
 
-		commandFlags, err := deployCMD.GetCommandFlags(name, options.Variables)
+		// the test name reaches remote-run in the RUN line, through TestName
+		commandFlags, err := deployCMD.GetVarFlags(options.Variables)
 		if err != nil {
 			return metadata, err
 		}
@@ -548,7 +549,7 @@ func doBuild(ctx context.Context, manifest *model.Manifest, svcs []string, build
 		if err != nil {
 			switch {
 			case errors.Is(err, buildv2.ErrOktetBuildSyntaxImageIsNotInBuildSection):
-				return false, fmt.Errorf("test '%s' needs image '%s' but it's not defined in the build section of the Okteto Manifest. See: https://www.okteto.com/docs/core/okteto-variables/#built-in-environment-variables-for-images-in-okteto-registry", name, imgName)
+				return false, fmt.Errorf("test '%s' needs image '%s' but it's not defined in the build section of the Okteto Manifest. See: https://www.okteto.com/docs/application-environments/okteto-variables/#built-in-environment-variables-for-images-in-okteto-registry", name, imgName)
 			case errors.Is(err, buildv2.ErrImageIsNotAOktetoBuildSyntax):
 				ioCtrl.Logger().Debugf("error getting services to build for image '%s': %s", imgName, err)
 				continue

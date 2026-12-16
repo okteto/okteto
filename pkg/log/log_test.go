@@ -14,6 +14,8 @@
 package log
 
 import (
+	"bytes"
+	"io"
 	"testing"
 
 	"github.com/sirupsen/logrus"
@@ -173,4 +175,45 @@ func TestAddMaskedSecretIgnoresBlankValues(t *testing.T) {
 	EnableMasking()
 
 	assert.Equal(t, "a  b", redactMessage("a  b"))
+}
+
+func TestFormattedHelpersRedactMaskedValues(t *testing.T) {
+	const registered = "registered-value-0123"
+	line := "value: " + registered
+
+	tests := []struct {
+		print func(out io.Writer)
+		name  string
+	}{
+		{name: "FWarning", print: func(out io.Writer) { FWarning(out, "%s", line) }},
+		{name: "Warning", print: func(io.Writer) { Warning("%s", line) }},
+		{name: "Yellow", print: func(io.Writer) { Yellow("%s", line) }},
+		{name: "Green", print: func(io.Writer) { Green("%s", line) }},
+		{name: "Success", print: func(io.Writer) { Success("%s", line) }},
+		{name: "Information", print: func(io.Writer) { Information("%s", line) }},
+		{name: "Hint", print: func(io.Writer) { Hint("%s", line) }},
+		{name: "AddToBuffer", print: func(io.Writer) { AddToBuffer(InfoLevel, "%s", line) }},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			Init(logrus.InfoLevel)
+			t.Cleanup(func() {
+				DisableMasking()
+				SetStage("")
+				Init(logrus.WarnLevel)
+			})
+			out := &bytes.Buffer{}
+			SetOutput(out)
+			SetOutputFormat(PlainFormat)
+			SetStage("deploy")
+			AddMaskedWord(registered)
+			EnableMasking()
+
+			tt.print(out)
+
+			assert.NotContains(t, out.String()+GetOutputBuffer().String(), registered)
+			assert.Contains(t, GetOutputBuffer().String(), "value: ***")
+		})
+	}
 }

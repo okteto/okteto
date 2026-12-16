@@ -179,7 +179,7 @@ func TestUpWithDeploy(t *testing.T) {
 	require.FileExists(t, k8sLogsFilePath)
 	k8sLogs, err := os.ReadFile(k8sLogsFilePath)
 	require.NoError(t, err)
-	require.Contains(t, string(k8sLogs), fmt.Sprintf("running cmd: up --deploy=true --namespace=%s", testNamespace))
+	require.Contains(t, string(k8sLogs), "running cmd: up --deploy --namespace")
 	require.NoError(t, commands.RunOktetoDeleteNamespace(oktetoPath, namespaceOpts))
 }
 

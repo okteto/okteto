@@ -25,6 +25,8 @@ import (
 	"github.com/okteto/okteto/pkg/types"
 	"github.com/spf13/afero"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func Test_replaceSecretsSourceEnvWithTempFile(t *testing.T) {
@@ -169,6 +171,36 @@ func TestNewSecretProvidersServesSecretsAndRawSecrets(t *testing.T) {
 
 	require.Equal(t, "secret", string(secret.Data))
 	require.Equal(t, "raw", string(raw.Data))
+}
+
+func TestNewSecretProvidersServesInMemorySecretsWithTheOthers(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "raw")
+	require.NoError(t, os.WriteFile(path, []byte("raw"), 0600))
+	providers, err := newSecretProviders(&types.BuildOptions{
+		RawSecrets:      []string{fmt.Sprintf("id=raw,src=%s", path)},
+		InMemorySecrets: map[string][]byte{"in-memory": []byte("in-memory-value")},
+	})
+	require.NoError(t, err)
+	require.Len(t, providers, 1)
+	server := providers[0].(secrets.SecretsServer)
+
+	inMemory, err := server.GetSecret(context.Background(), &secrets.GetSecretRequest{ID: "in-memory"})
+	require.NoError(t, err)
+	raw, err := server.GetSecret(context.Background(), &secrets.GetSecretRequest{ID: "raw"})
+	require.NoError(t, err)
+
+	require.Equal(t, "in-memory-value", string(inMemory.Data))
+	require.Equal(t, "raw", string(raw.Data))
+}
+
+func TestNewSecretProvidersWithOnlyInMemorySecretsReportsOthersAsNotFound(t *testing.T) {
+	providers, err := newSecretProviders(&types.BuildOptions{InMemorySecrets: map[string][]byte{"in-memory": []byte("in-memory-value")}})
+	require.NoError(t, err)
+	require.Len(t, providers, 1)
+
+	_, err = providers[0].(secrets.SecretsServer).GetSecret(context.Background(), &secrets.GetSecretRequest{ID: "other"})
+
+	require.Equal(t, codes.NotFound, status.Code(err))
 }
 
 // compressionEnvVarNames are all the env vars read by imageExportAttrs, cleared before each test case

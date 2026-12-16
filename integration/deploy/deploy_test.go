@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/okteto/okteto/integration"
+	"github.com/okteto/okteto/integration/commands"
 	"github.com/okteto/okteto/pkg/model"
 )
 
@@ -54,6 +55,7 @@ func TestMain(m *testing.M) {
 
 	token = integration.GetToken()
 	exitCode := m.Run()
+	commands.DeleteLeftovers()
 
 	os.Exit(exitCode)
 }

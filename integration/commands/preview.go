@@ -41,10 +41,14 @@ type DestroyPreviewOptions struct {
 	Namespace  string
 	OktetoHome string
 	Token      string
+	// NoWait makes okteto preview destroy return without waiting for the destruction to finish
+	NoWait bool
 }
 
 // RunOktetoDeployPreview runs an okteto preview deploy command
 func RunOktetoDeployPreview(oktetoPath string, deployOptions *DeployPreviewOptions) error {
+	// tracked before running: a deploy that fails, or times out waiting, still leaves the preview behind
+	track(tracked.previews, deployOptions.Namespace, oktetoPath, deployOptions.Token)
 	cmd := exec.Command(oktetoPath, "preview", "deploy", deployOptions.Namespace)
 	if deployOptions.Workdir != "" {
 		cmd.Dir = deployOptions.Workdir
@@ -90,9 +94,13 @@ func RunOktetoDeployPreview(oktetoPath string, deployOptions *DeployPreviewOptio
 func RunOktetoPreviewDestroy(oktetoPath string, destroyOptions *DestroyPreviewOptions) error {
 	log.Printf("okteto preview destroy %s", oktetoPath)
 	cmd := exec.Command(oktetoPath, "preview", "destroy", destroyOptions.Namespace)
+	if destroyOptions.NoWait {
+		cmd.Args = append(cmd.Args, "--wait=false")
+	}
 	if destroyOptions.Workdir != "" {
 		cmd.Dir = destroyOptions.Workdir
 	}
+	cmd.Env = os.Environ()
 	if v := os.Getenv(model.OktetoURLEnvVar); v != "" {
 		cmd.Env = append(cmd.Env, fmt.Sprintf("%s=%s", model.OktetoURLEnvVar, v))
 	}
@@ -107,6 +115,7 @@ func RunOktetoPreviewDestroy(oktetoPath string, destroyOptions *DestroyPreviewOp
 	if err != nil {
 		return fmt.Errorf("okteto preview destroy failed: %s - %w", string(o), err)
 	}
+	untrack(tracked.previews, destroyOptions.Namespace)
 	log.Printf("okteto preview destroy success")
 	return nil
 }

@@ -27,7 +27,7 @@ repos:
 
   # check for secrets
   - repo: https://github.com/gitleaks/gitleaks
-    rev: v8.30.0
+    rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e # frozen: v8.30.1
     hooks:
       - id: gitleaks
         name: run gitleaks
@@ -35,7 +35,7 @@ repos:
 
   # general checks for the repository
   - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v6.0.0
+    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c # frozen: v6.0.0
     hooks:
       - id: check-added-large-files
         description: prevent giant files from being committed
@@ -78,7 +78,7 @@ repos:
 
   # check spelling through all the repository
   - repo: https://github.com/codespell-project/codespell
-    rev: v2.4.1
+    rev: 57b21406f092110c18776e39b0bda50d37c945c8 # frozen: v2.4.3
     hooks:
       - id: codespell
         name: run codespell
@@ -87,7 +87,7 @@ repos:
 
   # markdown checks
   - repo: https://github.com/igorshubovych/markdownlint-cli
-    rev: v0.47.0
+    rev: bf6d1792b8bc7f6cc93f10cc27735a4cb0c38e47 # frozen: v0.50.1
     hooks:
       - id: markdownlint
         name: run markdownlint
@@ -98,7 +98,7 @@ repos:
 
   # shell checks
   - repo: https://github.com/shellcheck-py/shellcheck-py
-    rev: v0.11.0.1
+    rev: a6564f5d57444e123433a5c9af733e3975c77229 # frozen: v0.11.0.1-1
     hooks:
       - id: shellcheck
         name: run shellcheck
@@ -107,7 +107,7 @@ repos:
 
   # yaml files check
   - repo: https://github.com/adrienverge/yamllint
-    rev: v1.37.1
+    rev: cba56bcde1fdd01c1deb3f945e69764c291a6530 # frozen: v1.38.0
     hooks:
       - id: yamllint
         name: run yamllint

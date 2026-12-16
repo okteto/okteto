@@ -141,7 +141,6 @@ func (c *pipelineClient) Deploy(ctx context.Context, opts types.PipelineDeployOp
 
 	mutationVariables := c.getDeployVariables(opts)
 	mutationVariables["workflowId"] = graphql.String(opts.WorkflowID)
-	oktetoLog.Infof("deploying pipeline with variables: %v", mutationVariables)
 
 	// Only pipelines deployed as a dependency have a parent. When there is none, skip
 	// the parentWorkflowId argument entirely instead of sending an empty value.

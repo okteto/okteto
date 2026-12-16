@@ -140,7 +140,9 @@ func Test_disabledInOktetoCluster(t *testing.T) {
 // The proxy env vars are read once per process, so the test checks the function
 // the transport uses instead of setting HTTPS_PROXY.
 func TestNewMixpanelHTTPClient_UsesProxyFromEnvironment(t *testing.T) {
-	transport, ok := newMixpanelHTTPClient().Transport.(*http.Transport)
+	at, ok := newMixpanelHTTPClient().Transport.(*analyticsTransport)
+	require.True(t, ok)
+	transport, ok := at.next.(*http.Transport)
 	require.True(t, ok)
 	require.NotNil(t, transport.Proxy)
 	require.Equal(t, reflect.ValueOf(http.ProxyFromEnvironment).Pointer(), reflect.ValueOf(transport.Proxy).Pointer())

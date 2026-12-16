@@ -265,12 +265,16 @@ func Fatalf(format string, args ...interface{}) {
 
 // Yellow writes a line in yellow
 func Yellow(format string, args ...interface{}) {
-	log.writer.Yellow(format, args...)
+	msg := fmt.Sprintf(format, args...)
+	msg = redactMessage(msg)
+	log.writer.Yellow("%s", msg)
 }
 
 // Green writes a line in green
 func Green(format string, args ...interface{}) {
-	log.writer.Green(format, args...)
+	msg := fmt.Sprintf(format, args...)
+	msg = redactMessage(msg)
+	log.writer.Green("%s", msg)
 }
 
 // BlueString returns a string in blue
@@ -290,12 +294,16 @@ func BlueBackgroundString(format string, args ...interface{}) string {
 
 // Success prints a message with the success symbol first, and the text in green
 func Success(format string, args ...interface{}) {
-	log.writer.Success(format, args...)
+	msg := fmt.Sprintf(format, args...)
+	msg = redactMessage(msg)
+	log.writer.Success("%s", msg)
 }
 
 // Information prints a message with the information symbol first, and the text in blue
 func Information(format string, args ...interface{}) {
-	log.writer.Information(format, args...)
+	msg := fmt.Sprintf(format, args...)
+	msg = redactMessage(msg)
+	log.writer.Information("%s", msg)
 }
 
 // Question prints a message with the question symbol first, and the text in magenta
@@ -305,17 +313,23 @@ func Question(format string, args ...interface{}) error {
 
 // Warning prints a message with the warning symbol first, and the text in yellow
 func Warning(format string, args ...interface{}) {
-	log.writer.Warning(format, args...)
+	msg := fmt.Sprintf(format, args...)
+	msg = redactMessage(msg)
+	log.writer.Warning("%s", msg)
 }
 
 // FWarning prints a message with the warning symbol first, and the text in yellow to a specific writer
 func FWarning(w io.Writer, format string, args ...interface{}) {
-	log.writer.FWarning(w, format, args...)
+	msg := fmt.Sprintf(format, args...)
+	msg = redactMessage(msg)
+	log.writer.FWarning(w, "%s", msg)
 }
 
 // Hint prints a message with the text in blue
 func Hint(format string, args ...interface{}) {
-	log.writer.Hint(format, args...)
+	msg := fmt.Sprintf(format, args...)
+	msg = redactMessage(msg)
+	log.writer.Hint("%s", msg)
 }
 
 // Fail prints a message with the error symbol first, and the text in red
@@ -470,7 +484,9 @@ func GetOutputBuffer() *bytes.Buffer {
 
 // AddToBuffer logs into the buffer but does not print anything
 func AddToBuffer(level, format string, args ...interface{}) {
-	log.writer.AddToBuffer(level, format, args...)
+	msg := fmt.Sprintf(format, args...)
+	msg = redactMessage(msg)
+	log.writer.AddToBuffer(level, "%s", msg)
 }
 
 func loadBool(env string) bool {

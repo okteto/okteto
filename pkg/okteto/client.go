@@ -57,6 +57,9 @@ var serverName string
 var strictTLSOnce sync.Once
 var errURLNotSet = errors.New("the okteto URL is not set")
 
+// maxRedirects is the limit of the default http client
+const maxRedirects = 10
+
 const unauthorizedTokenPrefix = `non-200 OK status code: 401 Unauthorized body: "fail to find user with token`
 
 // graphqlClientInterface contains the functions that a graphqlClient must have
@@ -194,6 +197,7 @@ func newOktetoHttpClient(contextName, token, oktetoUrlPath string, noProxy bool)
 	ctx := contextWithOauth2HttpClient(context.Background(), ctxHttpClient)
 
 	httpClient := oauth2.NewClient(ctx, src)
+	httpClient.CheckRedirect = sameHostRedirect
 	httpClient.Transport = &VersionedTransport{
 		Version:      config.VersionString,
 		RoundTripper: httpClient.Transport,
@@ -235,6 +239,7 @@ func newOktetoHttpClientStateless(contextName, token, cert, oktetoUrlPath string
 	ctx := contextWithOauth2HttpClient(context.Background(), ctxHttpClient)
 
 	httpClient := oauth2.NewClient(ctx, src)
+	httpClient.CheckRedirect = sameHostRedirect
 	httpClient.Transport = &VersionedTransport{
 		Version:      config.VersionString,
 		RoundTripper: httpClient.Transport,
@@ -274,11 +279,24 @@ func NewOktetoClientFromUrlAndToken(url, token string) (*Client, error) {
 	ctx := contextWithOauth2HttpClient(context.Background(), ctxHttpClient)
 
 	httpClient := oauth2.NewClient(ctx, src)
+	httpClient.CheckRedirect = sameHostRedirect
 	httpClient.Transport = &VersionedTransport{
 		Version:      config.VersionString,
 		RoundTripper: httpClient.Transport,
 	}
 	return newOktetoClientFromGraphqlClient(u, httpClient)
+}
+
+// sameHostRedirect follows a redirect only to the host of the first request, and never from https to http
+func sameHostRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= maxRedirects {
+		return fmt.Errorf("stopped after %d redirects", maxRedirects)
+	}
+	first := via[0].URL
+	if !strings.EqualFold(req.URL.Hostname(), first.Hostname()) || (first.Scheme == "https" && req.URL.Scheme != "https") {
+		return http.ErrUseLastResponse
+	}
+	return nil
 }
 
 // NewOktetoClientFromUrl creates a new client to connect with Okteto API provided a URL

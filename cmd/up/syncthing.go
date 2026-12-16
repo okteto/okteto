@@ -82,7 +82,7 @@ func (up *upContext) sync(ctx context.Context) error {
 		elapsedString := elapsed.String()
 		oktetoLog.Warning(`File synchronization took %s
     Consider updating your '.stignore' to optimize the file synchronization
-    More information is available here: https://okteto.com/docs/reference/file-synchronization/`, elapsedString)
+    More information is available here: https://okteto.com/docs/application-environments/develop/#file-sync`, elapsedString)
 	}
 
 	up.Sy.Type = "sendreceive"

@@ -59,6 +59,8 @@ func (dr *DestroyRunner) RunDestroy(ctx context.Context, params DestroyParameter
 		return err
 	}
 
+	maskContextTokens()
+
 	// Masking has to be enabled after the platform and catalog values are
 	// added to be applied to them
 	oktetoLog.EnableMasking()

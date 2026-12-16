@@ -32,7 +32,7 @@ func CheckReservedVariablesNameOption(variables []string) error {
 		if ok && isReservedVariableName(name) {
 			return oktetoErrors.UserError{
 				E:    fmt.Errorf("%s is %w.", name, ErrReservedVariableName),
-				Hint: "See documentation for more info: https://www.okteto.com/docs/core/credentials/environment-variables/",
+				Hint: "See documentation for more info: https://www.okteto.com/docs/user-settings/variables/#reserved-variables",
 			}
 		}
 	}

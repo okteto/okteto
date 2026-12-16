@@ -48,11 +48,19 @@ CLI_TEST_MY_VAR4=.env
 	oktetoManifestWithVars = `
 deploy:
   commands:
-  - printenv
+  - echo "CLI_TEST_MY_VAR1=${CLI_TEST_MY_VAR1}"
+  - echo "CLI_TEST_MY_VAR2=${CLI_TEST_MY_VAR2}"
+  - echo "CLI_TEST_MY_VAR3=${CLI_TEST_MY_VAR3}"
+  - echo "CLI_TEST_MY_VAR4=${CLI_TEST_MY_VAR4}"
+  - echo "CLI_TEST_MY_VAR5=${CLI_TEST_MY_VAR5}"
 
 destroy:
   commands:
-  - printenv
+  - echo "CLI_TEST_MY_VAR1=${CLI_TEST_MY_VAR1}"
+  - echo "CLI_TEST_MY_VAR2=${CLI_TEST_MY_VAR2}"
+  - echo "CLI_TEST_MY_VAR3=${CLI_TEST_MY_VAR3}"
+  - echo "CLI_TEST_MY_VAR4=${CLI_TEST_MY_VAR4}"
+  - echo "CLI_TEST_MY_VAR5=${CLI_TEST_MY_VAR5}"
 `
 )
 
@@ -129,7 +137,7 @@ func TestDeployAndDestroyOktetoManifestWithEnv(t *testing.T) {
 }
 
 // TestDeployVariablesOrder validates the order of precedence of the different Okteto Variable types as documented in:
-// https://www.okteto.com/docs/1.20/core/okteto-variables/#types-of-variables
+// https://www.okteto.com/docs/application-environments/okteto-variables/
 // Note: this test requires two variables configured in the Okteto UI Admin Variables:
 // 'CLI_TEST_MY_VAR4=admin' and 'CLI_TEST_MY_VAR5=admin'
 func TestDeployVariablesOrder(t *testing.T) {

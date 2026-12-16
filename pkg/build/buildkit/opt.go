@@ -29,6 +29,7 @@ import (
 	buildctl "github.com/moby/buildkit/cmd/buildctl/build"
 	"github.com/moby/buildkit/session"
 	"github.com/moby/buildkit/session/auth/authprovider"
+	"github.com/moby/buildkit/session/secrets"
 	"github.com/moby/buildkit/session/sshforward/sshprovider"
 	"github.com/okteto/okteto/pkg/constants"
 	"github.com/okteto/okteto/pkg/env"
@@ -39,6 +40,9 @@ import (
 	"github.com/okteto/okteto/pkg/types"
 	"github.com/spf13/afero"
 	"github.com/tonistiigi/fsutil"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
@@ -412,15 +416,47 @@ func (b *SolveOptBuilder) extendRegistries(image string) string {
 // newSecretProviders returns the provider of the build secrets, if there are any. BuildKit reads the file of a secret
 // when a RUN mounts it: the expanded copy for Secrets, and the file itself for RawSecrets
 func newSecretProviders(buildOptions *types.BuildOptions) ([]session.Attachable, error) {
+	inMemory := &inMemorySecretProvider{values: buildOptions.InMemorySecrets}
 	buildSecrets := append(slices.Clone(buildOptions.Secrets), buildOptions.RawSecrets...)
-	if len(buildSecrets) == 0 {
+	if len(buildSecrets) > 0 {
+		provider, err := buildctl.ParseSecret(buildSecrets)
+		if err != nil {
+			return nil, err
+		}
+		if len(inMemory.values) == 0 {
+			return []session.Attachable{provider}, nil
+		}
+		// BuildKit takes a single secrets provider per session, so the in-memory one answers for the rest
+		next, ok := provider.(secrets.SecretsServer)
+		if !ok {
+			return nil, fmt.Errorf("unexpected build secrets provider %T", provider)
+		}
+		inMemory.next = next
+	}
+	if len(inMemory.values) == 0 {
 		return nil, nil
 	}
-	provider, err := buildctl.ParseSecret(buildSecrets)
-	if err != nil {
-		return nil, err
+	return []session.Attachable{inMemory}, nil
+}
+
+// inMemorySecretProvider serves the secrets kept in memory, and passes any other secret on to next
+type inMemorySecretProvider struct {
+	values map[string][]byte
+	next   secrets.SecretsServer
+}
+
+func (p *inMemorySecretProvider) Register(server *grpc.Server) {
+	secrets.RegisterSecretsServer(server, p)
+}
+
+func (p *inMemorySecretProvider) GetSecret(ctx context.Context, req *secrets.GetSecretRequest) (*secrets.GetSecretResponse, error) {
+	if value, ok := p.values[req.ID]; ok {
+		return &secrets.GetSecretResponse{Data: value}, nil
 	}
-	return []session.Attachable{provider}, nil
+	if p.next == nil {
+		return nil, status.Errorf(codes.NotFound, "secret %s not found", req.ID)
+	}
+	return p.next.GetSecret(ctx, req)
 }
 
 // replaceSecretsSourceEnvWithTempFile reads the content of the src of a secret and replaces the envs to mount into dockerfile

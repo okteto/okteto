@@ -99,6 +99,7 @@ func TestMain(m *testing.M) {
 	token = integration.GetToken()
 
 	exitCode := m.Run()
+	commands.DeleteLeftovers()
 
 	os.Exit(exitCode)
 }

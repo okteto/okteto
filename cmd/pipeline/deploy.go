@@ -370,7 +370,7 @@ func (pc *Command) deployPipeline(ctx context.Context, opts *DeployOptions, out 
 		}
 		pipelineOpts.WorkflowID = opts.WorkflowID
 		pipelineOpts.ParentWorkflowID = opts.ParentWorkflowID
-		oktetoLog.Infof("deploy pipeline %s defined on file='%s' repository=%s branch=%s on namespace=%s", opts.Name, opts.File, opts.Repository, opts.Branch, opts.Namespace)
+		oktetoLog.Infof("deploy pipeline %s defined on file='%s' repository=%s branch=%s on namespace=%s", opts.Name, opts.File, repository.NewRepository(opts.Repository).GetAnonymizedRepo(), opts.Branch, opts.Namespace)
 
 		resp, err = pc.okClient.Pipeline().Deploy(ctx, pipelineOpts)
 		exit <- err

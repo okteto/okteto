@@ -86,6 +86,12 @@ func TestTranslateHealthcheckCurlToHttp(t *testing.T) {
 			expectedTest: HealtcheckTest{},
 			expectedHTTP: HTTPHealtcheck{Path: "/a/path/exists", Port: int32(4572)},
 		},
+		{
+			name:         "CurlBehindAShell",
+			test:         []string{"sh", "-c", "curl -f http://0.0.0.0:8080/health || exit 1"},
+			expectedTest: HealtcheckTest{},
+			expectedHTTP: HTTPHealtcheck{Path: "/health", Port: int32(8080)},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			check := HealthCheck{
@@ -110,6 +116,44 @@ func Test_translateHealtcheckCurlToHTTPKeepsHTTPSCheck(t *testing.T) {
 
 	require.Nil(t, check.HTTP)
 	require.Equal(t, test, check.Test)
+}
+
+// A CMD-SHELL healthcheck that relies on shell syntax must keep its shell, otherwise the
+// operators are passed to the command as arguments and the probe can never pass (#5164).
+func Test_ShellHealthcheckInStack(t *testing.T) {
+	tests := []struct {
+		name     string
+		manifest []byte
+		expected HealtcheckTest
+	}{
+		{
+			name:     "or-else keeps its shell",
+			manifest: []byte("services:\n  db:\n    image: postgres:16-alpine\n    healthcheck:\n      test: [\"CMD-SHELL\", \"pg_isready -U postgres || exit 1\"]"),
+			expected: HealtcheckTest{"sh", "-c", "pg_isready -U postgres || exit 1"},
+		},
+		{
+			name:     "pipe keeps its shell",
+			manifest: []byte("services:\n  cache:\n    image: redis\n    healthcheck:\n      test: [\"CMD-SHELL\", \"redis-cli ping | grep PONG\"]"),
+			expected: HealtcheckTest{"sh", "-c", "redis-cli ping | grep PONG"},
+		},
+		{
+			name:     "command without shell syntax stays an exec form",
+			manifest: []byte("services:\n  web:\n    image: nginx\n    healthcheck:\n      test: [\"CMD-SHELL\", \"nginx -t\"]"),
+			expected: HealtcheckTest{"nginx", "-t"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, err := ReadStack(tt.manifest, true)
+			require.NoError(t, err)
+
+			for name, svc := range s.Services {
+				require.NotNil(t, svc.Healtcheck, name)
+				require.Equal(t, tt.expected, svc.Healtcheck.Test, name)
+			}
+		})
+	}
 }
 
 func Test_DeployReplicasUnmarshalling(t *testing.T) {
@@ -713,6 +757,24 @@ func Test_HealthcheckTestUnmarshalling(t *testing.T) {
 			name:            "CMDSHELL",
 			healthcheckTest: `["CMD-SHELL", "curl -f localhost:5000"]`,
 			expected:        []string{"curl", "-f", "localhost:5000"},
+			expectedError:   false,
+		},
+		{
+			name:            "CMDSHELL with shell syntax keeps its shell",
+			healthcheckTest: `["CMD-SHELL", "pg_isready -U postgres || exit 1"]`,
+			expected:        []string{"sh", "-c", "pg_isready -U postgres || exit 1"},
+			expectedError:   false,
+		},
+		{
+			name:            "CMDSHELL with a pipe keeps its shell",
+			healthcheckTest: `["CMD-SHELL", "redis-cli ping | grep PONG"]`,
+			expected:        []string{"sh", "-c", "redis-cli ping | grep PONG"},
+			expectedError:   false,
+		},
+		{
+			name:            "string form with shell syntax keeps its shell",
+			healthcheckTest: `pg_isready -U postgres || exit 1`,
+			expected:        []string{"sh", "-c", "pg_isready -U postgres || exit 1"},
 			expectedError:   false,
 		},
 		{
@@ -3442,4 +3504,85 @@ func Test_UnmarshalRestartOnFailureInvalidMaxRetries(t *testing.T) {
 
 		assert.ErrorContains(t, err, "invalid restart policy", restart)
 	}
+}
+
+func Test_DependsOnRequiredAndRestart(t *testing.T) {
+	manifest := `services:
+  app:
+    image: nginx
+    depends_on:
+      db:
+        condition: service_healthy
+        required: false
+        restart: true
+  db:
+    image: postgres
+    healthcheck:
+      test: ["CMD", "pg_isready"]
+`
+	notRequired := false
+
+	stack, err := ReadStack([]byte(manifest), true)
+
+	require.NoError(t, err)
+	require.NoError(t, stack.Services.ValidateDependsOn(stack.Services.getNames()))
+	assert.Equal(t, DependsOn{"db": {Condition: DependsOnServiceHealthy, Required: &notRequired, Restart: true}}, stack.Services["app"].DependsOn)
+}
+
+func Test_DependsOnUndefinedServiceFails(t *testing.T) {
+	for _, required := range []string{"true", "false"} {
+		manifest := []byte("services:\n  app:\n    image: nginx\n    depends_on:\n      cache:\n        condition: service_started\n        required: " + required)
+
+		stack, err := ReadStack(manifest, true)
+
+		require.NoError(t, err, required)
+		assert.ErrorIs(t, stack.Services.ValidateDependsOn(stack.Services.getNames()), errDependsOn, required)
+	}
+}
+
+func TestComposeEnvFileLongSyntax(t *testing.T) {
+	manifest := []byte(`services:
+  app:
+    image: nginx
+    env_file:
+      - .env.base
+      - path: .env.required
+      - path: .env.local
+        required: false
+`)
+	s, err := ReadStack(manifest, true)
+	require.NoError(t, err)
+
+	svc := s.Services["app"]
+	assert.Equal(t, env.Files{".env.base", ".env.required", ".env.local"}, svc.EnvFiles)
+	assert.Equal(t, map[string]bool{".env.local": true}, svc.optionalEnvFiles)
+}
+
+func TestComposeEnvFileLongSyntaxRequiresPath(t *testing.T) {
+	manifest := []byte(`services:
+  app:
+    image: nginx
+    env_file:
+      - required: false
+`)
+	_, err := ReadStack(manifest, true)
+	assert.ErrorContains(t, err, "env_file entry requires a path")
+}
+
+func TestLoadEnvFilesSkipsMissingOptionalFile(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "base.env")
+	require.NoError(t, os.WriteFile(base, []byte("A=1\n"), 0600))
+	missing := filepath.Join(dir, "missing.env")
+	svc := &Service{EnvFiles: env.Files{base, missing}, optionalEnvFiles: map[string]bool{missing: true}}
+
+	require.NoError(t, loadEnvFiles(svc, "app"))
+	assert.Equal(t, env.Environment{{Name: "A", Value: "1"}}, svc.Environment)
+}
+
+func TestLoadEnvFilesFailsOnMissingRequiredFile(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "missing.env")
+	svc := &Service{EnvFiles: env.Files{missing}}
+
+	assert.ErrorIs(t, loadEnvFiles(svc, "app"), os.ErrNotExist)
 }

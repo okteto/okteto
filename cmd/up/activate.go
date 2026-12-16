@@ -198,7 +198,7 @@ func (up *upContext) activate() error {
 				if utils.GetWarningState(folder, ".remotewatcher") == "" {
 					oktetoLog.Yellow("The value of /proc/sys/fs/inotify/max_user_watches in your cluster nodes is too low.")
 					oktetoLog.Yellow("This can affect file synchronization performance.")
-					oktetoLog.Yellow("Visit https://okteto.com/docs/reference/known-issues/ for more information.")
+					oktetoLog.Yellow("Visit https://okteto.com/docs/application-environments/develop/#hot-reload-and-file-watchers for more information.")
 					if err := utils.SetWarningState(folder, ".remotewatcher", "true"); err != nil {
 						oktetoLog.Infof("failed to set warning remotewatcher state: %s", err.Error())
 					}

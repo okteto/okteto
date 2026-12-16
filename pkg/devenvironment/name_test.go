@@ -14,12 +14,15 @@
 package devenvironment
 
 import (
+	"bytes"
 	"context"
 	"path/filepath"
 	"testing"
 
 	"github.com/okteto/okteto/pkg/constants"
+	oktetoLog "github.com/okteto/okteto/pkg/log"
 	"github.com/okteto/okteto/pkg/model"
+	"github.com/sirupsen/logrus"
 	"github.com/spf13/afero"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -256,6 +259,21 @@ func TestInferNameFromDevEnvsAndRepository(t *testing.T) {
 			require.Equal(t, tt.expectedName, result)
 		})
 	}
+}
+
+func TestInferNameFromDevEnvsAndRepositoryDoesNotLogTheRepositoryUserInfo(t *testing.T) {
+	out := &bytes.Buffer{}
+	oktetoLog.Init(logrus.InfoLevel)
+	oktetoLog.SetOutputFormat(oktetoLog.PlainFormat)
+	oktetoLog.SetOutput(out)
+	t.Cleanup(func() { oktetoLog.Init(logrus.InfoLevel) })
+	inferer := NameInferer{k8s: fake.NewSimpleClientset(getDevEnvironmentConfigMaps()...)}
+
+	name := inferer.InferNameFromDevEnvsAndRepository(context.Background(), "https://user:abc123@gitlab.example.com/group/repo.git", "test", "okteto.yml", "")
+
+	require.Equal(t, "repo", name)
+	require.Contains(t, out.String(), "doesn't match with found repo https://gitlab.example.com/group/repo")
+	require.NotContains(t, out.String(), "abc123")
 }
 
 func getDevEnvironmentConfigMaps() []runtime.Object {

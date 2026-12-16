@@ -14,7 +14,6 @@
 package analytics
 
 import (
-	"net"
 	"net/http"
 	"os"
 	"regexp"
@@ -33,6 +32,14 @@ const (
 	// skipcq GSC-G101
 	// This is mixpanel's public token, is needed to send analytics to the project
 	mixpanelToken = "92fe782cdffa212d8f03861fbf1ea301"
+
+	// analyticsConnectTimeout bounds opening a connection to analytics.okteto.com,
+	// or to the HTTPS_PROXY in front of it, e.g. a proxy that drops packets. It covers
+	// the DNS lookup too, and leaves room for one lost SYN, which TCP resends after 1s.
+	analyticsConnectTimeout = 2 * time.Second
+
+	// analyticsSkipWindow is how long analytics requests are skipped after one times out.
+	analyticsSkipWindow = time.Minute
 
 	downEvent                     = "Down"
 	downVolumesEvent              = "DownVolumes"
@@ -69,17 +76,12 @@ func init() {
 
 // newMixpanelHTTPClient returns the HTTP client used to send analytics. It honors
 // HTTPS_PROXY / NO_PROXY, so users who can only reach the internet through a proxy
-// still send events.
+// still send events. Events are sent while the command runs, so after a request
+// times out the next ones are skipped for a while (analyticsTransport).
 func newMixpanelHTTPClient() *http.Client {
 	return &http.Client{
-		Timeout: time.Second * 5,
-		Transport: &http.Transport{
-			Proxy: http.ProxyFromEnvironment,
-			Dial: (&net.Dialer{
-				Timeout: 5 * time.Second,
-			}).Dial,
-			TLSHandshakeTimeout: 5 * time.Second,
-		},
+		Timeout:   time.Second * 5,
+		Transport: newAnalyticsTransport(analyticsConnectTimeout, analyticsSkipWindow),
 	}
 }
 

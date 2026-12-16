@@ -53,7 +53,7 @@ func TestGetCurrentCmdWithUsedFlags(t *testing.T) {
 			},
 			expected: expected{
 				cmdName: "testcmd",
-				flags:   "--flag1=value1",
+				flags:   "--flag1",
 			},
 		},
 		{
@@ -70,7 +70,7 @@ func TestGetCurrentCmdWithUsedFlags(t *testing.T) {
 			},
 			expected: expected{
 				cmdName: "testcmd",
-				flags:   "--flag1=value1 --flag2=value2",
+				flags:   "--flag1 --flag2",
 			},
 		},
 	}
