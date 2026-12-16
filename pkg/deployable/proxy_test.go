@@ -374,3 +374,87 @@ func TestProxyHandlerKeepsUserAgent(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "kubectl/v1.34.0 (darwin/arm64) kubernetes/abcdef", receivedUserAgent)
 }
+
+func TestIsVirtualServiceMergePatch(t *testing.T) {
+	const virtualServicePath = "/apis/networking.istio.io/v1/namespaces/cindy/virtualservices/api"
+	tests := []struct {
+		name        string
+		method      string
+		contentType string
+		path        string
+		expected    bool
+	}{
+		{
+			name:        "merge patch of a virtual service",
+			method:      http.MethodPatch,
+			contentType: "application/merge-patch+json",
+			path:        virtualServicePath,
+			expected:    true,
+		},
+		{
+			name:        "merge patch of a virtual service of another version",
+			method:      http.MethodPatch,
+			contentType: "application/merge-patch+json",
+			path:        "/apis/networking.istio.io/v1beta1/namespaces/cindy/virtualservices/api",
+			expected:    true,
+		},
+		{
+			name:        "server-side apply of a virtual service",
+			method:      http.MethodPatch,
+			contentType: "application/apply-patch+yaml",
+			path:        virtualServicePath,
+			expected:    false,
+		},
+		{
+			name:        "json patch of a virtual service",
+			method:      http.MethodPatch,
+			contentType: "application/json-patch+json",
+			path:        virtualServicePath,
+			expected:    false,
+		},
+		{
+			name:        "update of a virtual service",
+			method:      http.MethodPut,
+			contentType: "application/json",
+			path:        virtualServicePath,
+			expected:    false,
+		},
+		{
+			name:        "merge patch of the status of a virtual service",
+			method:      http.MethodPatch,
+			contentType: "application/merge-patch+json",
+			path:        virtualServicePath + "/status",
+			expected:    false,
+		},
+		{
+			name:        "merge patch of a destination rule",
+			method:      http.MethodPatch,
+			contentType: "application/merge-patch+json",
+			path:        "/apis/networking.istio.io/v1/namespaces/cindy/destinationrules/api",
+			expected:    false,
+		},
+		{
+			name:        "merge patch of a virtual service of another group",
+			method:      http.MethodPatch,
+			contentType: "application/merge-patch+json",
+			path:        "/apis/example.com/v1/namespaces/cindy/virtualservices/api",
+			expected:    false,
+		},
+		{
+			name:        "merge patch of a deployment",
+			method:      http.MethodPatch,
+			contentType: "application/merge-patch+json",
+			path:        "/apis/apps/v1/namespaces/cindy/deployments/api",
+			expected:    false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := httptest.NewRequest(tt.method, tt.path, nil)
+			r.Header.Set("Content-Type", tt.contentType)
+
+			assert.Equal(t, tt.expected, isVirtualServiceMergePatch(r))
+		})
+	}
+}

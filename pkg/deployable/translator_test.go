@@ -17,6 +17,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/okteto/okteto/pkg/divert"
+	"github.com/okteto/okteto/pkg/divert/istio"
 	"github.com/okteto/okteto/pkg/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -420,4 +422,85 @@ func TestTranslatorModifyVirtualServiceOfAnotherGroup(t *testing.T) {
 	hosts, _, err := unstructured.NestedStringSlice(vs.Object, "spec", "hosts")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"test.example.com"}, hosts)
+}
+
+func TestTranslatorModifyVirtualServiceMergePatch(t *testing.T) {
+	patch := []byte(`{"metadata":{"annotations":{"team":"api"}},"spec":{"gateways":null,"http":[{"name":"api","timeout":"20s","route":[{"destination":{"host":"echo","port":{"number":80}}}]},{"name":"web","route":[{"destination":{"host":"web"}}]}]}}`)
+	driver := istio.New(&model.DivertDeploy{}, "test", "cindy", nil, nil)
+
+	translator := newTranslator("test-deployer", driver)
+	result, err := translator.ModifyVirtualServiceMergePatch(patch)
+	require.NoError(t, err)
+
+	// Every route gets the divert header, and the rest of the patch is kept, including the fields it deletes
+	assert.JSONEq(t, `{
+		"metadata": {"annotations": {"team": "api"}},
+		"spec": {
+			"gateways": null,
+			"http": [
+				{
+					"name": "api",
+					"timeout": "20s",
+					"headers": {"request": {"add": {"baggage": "okteto-divert=cindy"}}},
+					"route": [{"destination": {"host": "echo", "port": {"number": 80}}}]
+				},
+				{
+					"name": "web",
+					"headers": {"request": {"add": {"baggage": "okteto-divert=cindy"}}},
+					"route": [{"destination": {"host": "web"}}]
+				}
+			]
+		}
+	}`, string(result))
+}
+
+func TestTranslatorModifyVirtualServiceMergePatchLeftAsItIs(t *testing.T) {
+	istioDriver := istio.New(&model.DivertDeploy{}, "test", "cindy", nil, nil)
+	tests := []struct {
+		driver divert.Driver
+		name   string
+		patch  string
+	}{
+		{
+			name:   "without divert driver",
+			driver: nil,
+			patch:  `{"spec":{"http":[{"route":[{"destination":{"host":"echo"}}]}]}}`,
+		},
+		{
+			name:   "patch without spec",
+			driver: istioDriver,
+			patch:  `{"metadata":{"annotations":{"team":"api"}}}`,
+		},
+		{
+			name:   "patch that doesn't change the routes",
+			driver: istioDriver,
+			patch:  `{"spec":{"hosts":["echo.example.com"]}}`,
+		},
+		{
+			name:   "patch that deletes the routes",
+			driver: istioDriver,
+			patch:  `{"spec":{"http":null}}`,
+		},
+		{
+			name:   "routes that are not a virtual service",
+			driver: istioDriver,
+			patch:  `{"spec":{"http":[{"route":"echo"}]}}`,
+		},
+		{
+			name:   "invalid patch",
+			driver: istioDriver,
+			patch:  `{"spec":`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			translator := newTranslator("test-deployer", tt.driver)
+
+			result, err := translator.ModifyVirtualServiceMergePatch([]byte(tt.patch))
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.patch, string(result))
+		})
+	}
 }

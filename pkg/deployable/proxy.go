@@ -37,12 +37,16 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/serializer/json"
 	"k8s.io/apimachinery/pkg/runtime/serializer/protobuf"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"k8s.io/kubectl/pkg/scheme"
 )
 
 const (
 	headerUpgrade = "Upgrade"
+
+	// virtualServicePathSegments is the number of segments of the path of a virtual service in the Kubernetes API
+	virtualServicePathSegments = 7
 )
 
 type proxyConfig struct {
@@ -196,6 +200,38 @@ func shouldInterceptRequest(r *http.Request) bool {
 	return false
 }
 
+// isVirtualServiceMergePatch tells whether a request updates a virtual service with a JSON merge patch, which is how
+// a client-side apply updates a custom resource
+func isVirtualServiceMergePatch(r *http.Request) bool {
+	if r.Method != http.MethodPatch || r.Header.Get("Content-Type") != string(types.MergePatchType) {
+		return false
+	}
+	// /apis/networking.istio.io/<version>/namespaces/<namespace>/virtualservices/<name>
+	segments := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	return len(segments) == virtualServicePathSegments &&
+		segments[0] == "apis" &&
+		segments[1] == istioNetworkingGroup &&
+		segments[3] == "namespaces" &&
+		segments[5] == "virtualservices"
+}
+
+// translateVirtualServiceMergePatch replaces the body of the merge patch of a virtual service with its translation
+func (ph *proxyHandler) translateVirtualServiceMergePatch(r *http.Request) error {
+	b, err := io.ReadAll(r.Body)
+	if err != nil {
+		return fmt.Errorf("could not read the request body: %w", err)
+	}
+	defer r.Body.Close()
+
+	patch, err := ph.translator.ModifyVirtualServiceMergePatch(b)
+	if err != nil {
+		return err
+	}
+	r.ContentLength = int64(len(patch))
+	r.Body = io.NopCloser(bytes.NewReader(patch))
+	return nil
+}
+
 // decodeObject decodes the bytes into a runtime.Object
 // It first tries to decode as a typed object using UniversalDeserializer
 // If that fails (e.g., for CRDs), it falls back to decoding as unstructured
@@ -291,6 +327,16 @@ func (ph *proxyHandler) getProxyHandler(token string, clusterConfig *rest.Config
 		}
 
 		r.Host = destinationURL.Host
+		if isVirtualServiceMergePatch(r) {
+			if err := ph.translateVirtualServiceMergePatch(r); err != nil {
+				oktetoLog.Info(err)
+				rw.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			reverseProxy.ServeHTTP(rw, r)
+			return
+		}
+
 		// Modify all resources updated or created to include the label.
 		if shouldInterceptRequest(r) {
 			b, err := io.ReadAll(r.Body)

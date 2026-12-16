@@ -100,28 +100,75 @@ func (t *Translator) modifyVirtualService(obj *unstructured.Unstructured) error 
 		oktetoLog.Infof("skipping the divert of virtual service '%s': it has no valid spec", obj.GetName())
 		return nil
 	}
+	translatedSpec, err := t.divertVirtualServiceSpec(rawSpec)
+	if err != nil {
+		return err
+	}
+	if translatedSpec == nil {
+		return nil
+	}
+	return unstructured.SetNestedMap(obj.Object, translatedSpec, "spec")
+}
+
+// ModifyVirtualServiceMergePatch applies the divert transformations to the HTTP routes of a JSON merge patch of a
+// virtual service, which is what a client-side apply sends to update it. A merge patch replaces the list of routes as
+// a whole, so the routes it carries would lose what was added to them when the virtual service was created
+func (t *Translator) ModifyVirtualServiceMergePatch(patch []byte) ([]byte, error) {
+	if t.divertDriver == nil {
+		return patch, nil
+	}
+
+	var obj map[string]interface{}
+	if err := json.Unmarshal(patch, &obj); err != nil {
+		// The patch is sent as it is: the cluster is the one that validates it
+		oktetoLog.Infof("error unmarshalling the patch of a virtual service on proxy: %s", err.Error())
+		return patch, nil
+	}
+	spec, ok := obj["spec"].(map[string]interface{})
+	if !ok {
+		return patch, nil
+	}
+	routes, ok := spec["http"].([]interface{})
+	if !ok || len(routes) == 0 {
+		return patch, nil
+	}
+
+	translatedSpec, err := t.divertVirtualServiceSpec(map[string]interface{}{"http": routes})
+	if err != nil {
+		return nil, err
+	}
+	if translatedSpec == nil {
+		return patch, nil
+	}
+	spec["http"] = translatedSpec["http"]
+	return json.Marshal(obj)
+}
+
+// divertVirtualServiceSpec returns the given fields of the spec of a virtual service with the divert transformations.
+// It returns nil when they can't be read as a virtual service, which is then sent as it is: the cluster is the one
+// that validates it
+func (t *Translator) divertVirtualServiceSpec(rawSpec map[string]interface{}) (map[string]interface{}, error) {
 	specAsBytes, err := json.Marshal(rawSpec)
 	if err != nil {
-		return fmt.Errorf("could not process virtual service's spec: %w", err)
+		return nil, fmt.Errorf("could not process virtual service's spec: %w", err)
 	}
 	spec := &istioNetworkingV1beta1.VirtualService{}
 	if err := json.Unmarshal(specAsBytes, spec); err != nil {
-		// The virtual service is sent as it is: the cluster is the one that validates it
-		oktetoLog.Infof("error unmarshalling virtual service '%s' on proxy: %s", obj.GetName(), err.Error())
-		return nil
+		oktetoLog.Infof("error unmarshalling a virtual service on proxy: %s", err.Error())
+		return nil, nil
 	}
 
 	t.divertDriver.UpdateVirtualService(spec)
 
 	specAsBytes, err = json.Marshal(spec)
 	if err != nil {
-		return fmt.Errorf("could not process virtual service's spec: %w", err)
+		return nil, fmt.Errorf("could not process virtual service's spec: %w", err)
 	}
 	var translatedSpec map[string]interface{}
 	if err := json.Unmarshal(specAsBytes, &translatedSpec); err != nil {
-		return fmt.Errorf("could not process virtual service's spec: %w", err)
+		return nil, fmt.Errorf("could not process virtual service's spec: %w", err)
 	}
-	return unstructured.SetNestedMap(obj.Object, translatedSpec, "spec")
+	return translatedSpec, nil
 }
 
 // addMetadataLabels adds the deployed-by label to the object's metadata
