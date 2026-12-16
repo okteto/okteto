@@ -14,16 +14,25 @@
 package deployable
 
 import (
+	"encoding/json"
 	"fmt"
 
 	"github.com/okteto/okteto/pkg/divert"
 	"github.com/okteto/okteto/pkg/k8s/labels"
+	oktetoLog "github.com/okteto/okteto/pkg/log"
 	"github.com/okteto/okteto/pkg/model"
+	istioNetworkingV1beta1 "istio.io/api/networking/v1beta1"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	apiv1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+)
+
+const (
+	istioNetworkingGroup = "networking.istio.io"
+	virtualServiceKind   = "VirtualService"
 )
 
 // Translator modifies Kubernetes runtime.Object by adding labels and applying transformations
@@ -69,9 +78,50 @@ func (t *Translator) modifyObject(obj runtime.Object) error {
 		}
 	case *appsv1.ReplicaSet:
 		return t.modifyPodTemplateSpec(&o.Spec.Template)
+	case *unstructured.Unstructured:
+		// Custom resources are not in the scheme, so they are decoded as unstructured objects
+		gvk := o.GroupVersionKind()
+		if gvk.Group == istioNetworkingGroup && gvk.Kind == virtualServiceKind {
+			return t.modifyVirtualService(o)
+		}
 	}
 
 	return nil
+}
+
+// modifyVirtualService applies the divert transformations to the spec of a virtual service
+func (t *Translator) modifyVirtualService(obj *unstructured.Unstructured) error {
+	if t.divertDriver == nil {
+		return nil
+	}
+
+	rawSpec, found, err := unstructured.NestedMap(obj.Object, "spec")
+	if err != nil || !found {
+		oktetoLog.Infof("skipping the divert of virtual service '%s': it has no valid spec", obj.GetName())
+		return nil
+	}
+	specAsBytes, err := json.Marshal(rawSpec)
+	if err != nil {
+		return fmt.Errorf("could not process virtual service's spec: %w", err)
+	}
+	spec := &istioNetworkingV1beta1.VirtualService{}
+	if err := json.Unmarshal(specAsBytes, spec); err != nil {
+		// The virtual service is sent as it is: the cluster is the one that validates it
+		oktetoLog.Infof("error unmarshalling virtual service '%s' on proxy: %s", obj.GetName(), err.Error())
+		return nil
+	}
+
+	t.divertDriver.UpdateVirtualService(spec)
+
+	specAsBytes, err = json.Marshal(spec)
+	if err != nil {
+		return fmt.Errorf("could not process virtual service's spec: %w", err)
+	}
+	var translatedSpec map[string]interface{}
+	if err := json.Unmarshal(specAsBytes, &translatedSpec); err != nil {
+		return fmt.Errorf("could not process virtual service's spec: %w", err)
+	}
+	return unstructured.SetNestedMap(obj.Object, translatedSpec, "spec")
 }
 
 // addMetadataLabels adds the deployed-by label to the object's metadata

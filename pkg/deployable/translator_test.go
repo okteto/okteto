@@ -347,3 +347,77 @@ func TestTranslatorModifyUnstructured(t *testing.T) {
 	annotations := unstructuredObj.GetAnnotations()
 	assert.Equal(t, "true", annotations[model.OktetoSampleAnnotation])
 }
+
+func newUnstructuredVirtualService() *unstructured.Unstructured {
+	return &unstructured.Unstructured{
+		Object: map[string]interface{}{
+			"apiVersion": "networking.istio.io/v1beta1",
+			"kind":       "VirtualService",
+			"metadata": map[string]interface{}{
+				"name":      "test-vs",
+				"namespace": "default",
+			},
+			"spec": map[string]interface{}{
+				"hosts": []interface{}{"test.example.com"},
+				"http": []interface{}{
+					map[string]interface{}{
+						"route": []interface{}{
+							map[string]interface{}{
+								"destination": map[string]interface{}{
+									"host": "test",
+									"port": map[string]interface{}{"number": int64(8080)},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	}
+}
+
+func TestTranslatorModifyVirtualService(t *testing.T) {
+	vs := newUnstructuredVirtualService()
+
+	translator := newTranslator("test-deployer", &fakeDivertDriver{})
+	err := translator.Modify(vs)
+	require.NoError(t, err)
+
+	assert.Equal(t, "test-deployer", vs.GetLabels()[model.DeployedByLabel])
+
+	// The divert driver transforms the spec, and the rest of it is kept
+	hosts, _, err := unstructured.NestedStringSlice(vs.Object, "spec", "hosts")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"diverted.example.com"}, hosts)
+	routes, _, err := unstructured.NestedSlice(vs.Object, "spec", "http")
+	require.NoError(t, err)
+	require.Len(t, routes, 1)
+	destination, _, err := unstructured.NestedString(routes[0].(map[string]interface{})["route"].([]interface{})[0].(map[string]interface{}), "destination", "host")
+	require.NoError(t, err)
+	assert.Equal(t, "test", destination)
+}
+
+func TestTranslatorModifyVirtualServiceWithoutDivertDriver(t *testing.T) {
+	vs := newUnstructuredVirtualService()
+
+	translator := newTranslator("test-deployer", nil)
+	err := translator.Modify(vs)
+	require.NoError(t, err)
+
+	hosts, _, err := unstructured.NestedStringSlice(vs.Object, "spec", "hosts")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"test.example.com"}, hosts)
+}
+
+func TestTranslatorModifyVirtualServiceOfAnotherGroup(t *testing.T) {
+	vs := newUnstructuredVirtualService()
+	vs.SetAPIVersion("example.com/v1")
+
+	translator := newTranslator("test-deployer", &fakeDivertDriver{})
+	err := translator.Modify(vs)
+	require.NoError(t, err)
+
+	hosts, _, err := unstructured.NestedStringSlice(vs.Object, "spec", "hosts")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"test.example.com"}, hosts)
+}
