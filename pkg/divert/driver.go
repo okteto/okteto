@@ -31,6 +31,7 @@ import (
 	istioNetworkingV1beta1 "istio.io/api/networking/v1beta1"
 	apiv1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/kubernetes"
+	gatewayclientset "sigs.k8s.io/gateway-api/pkg/client/clientset/versioned"
 )
 
 type Driver interface {
@@ -53,6 +54,12 @@ func New(divert *model.DivertDeploy, name, namespace string, c kubernetes.Interf
 			oktetoLog.Infof("divert driver '%s' received, using the '%s' driver", constants.OktetoDivertLegacyNginxDriver, constants.OktetoDivertGatewayAPIDriver)
 		}
 
+		// Manifests are validated when they are loaded, but an older CLI can send to the remote runner a divert
+		// with the namespace to divert, which the driver would silently ignore
+		if divert.Namespace != "" {
+			return nil, model.ErrDivertNamespaceNotSupported
+		}
+
 		var err error
 		divertClient := k8s.GetNoopDivertClient(ioCtrl)
 
@@ -65,7 +72,7 @@ func New(divert *model.DivertDeploy, name, namespace string, c kubernetes.Interf
 		}
 
 		manager := NewManager(divertClient)
-		return gatewayapi.New(divert, name, namespace, c, manager), nil
+		return gatewayapi.New(divert, name, namespace, getGatewayClient, manager), nil
 	case constants.OktetoDivertIstioDriver:
 		ic, err := virtualservices.GetIstioClient()
 		if err != nil {
@@ -76,6 +83,15 @@ func New(divert *model.DivertDeploy, name, namespace string, c kubernetes.Interf
 	default:
 		return nil, fmt.Errorf("the divert driver '%s' isn't supported", divert.Driver)
 	}
+}
+
+// getGatewayClient returns the client of the Gateway API resources of the cluster of the current context
+func getGatewayClient() (gatewayclientset.Interface, error) {
+	_, config, err := okteto.NewK8sClientProvider().Provide(okteto.GetContext().Cfg)
+	if err != nil {
+		return nil, err
+	}
+	return gatewayclientset.NewForConfig(config)
 }
 
 // NewNoop returns a new noop driver for divert. Useful for cases in which divert is not defined

@@ -707,5 +707,5 @@ func (dc *destroyCommand) getDestroyer(opts *Options, conn buildCmd.BuildkitConn
 }
 
 func hasDivert(manifest *model.Manifest, namespace string) bool {
-	return manifest.Deploy != nil && manifest.Deploy.Divert != nil && manifest.Deploy.Divert.Namespace != namespace
+	return manifest.Deploy != nil && manifest.Deploy.Divert != nil && manifest.Deploy.Divert.IsDivertedFrom(namespace)
 }

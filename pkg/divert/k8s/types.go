@@ -39,13 +39,22 @@ type DivertList struct {
 	Items           []Divert `json:"items"`
 }
 
-// DivertSpec represents the spec of a divert resource
+// IsHost returns true if the divert resource diverts the host of an HTTPRoute, and false if it diverts a service
+func (in *Divert) IsHost() bool {
+	return in.Spec.HTTPRoute != ""
+}
+
+// DivertSpec represents the spec of a divert resource. It diverts either a service or the host of an HTTPRoute, so
+// exactly one of Service and HTTPRoute is set
 type DivertSpec struct {
-	// SharedNamespace is the namespace where the original service is deployed,
+	// SharedNamespace is the namespace where the original service or HTTPRoute is deployed,
 	// from which traffic will be routed to the diverted namespace based on the divert key
 	SharedNamespace string `json:"sharedNamespace"`
 	// Service whose traffic will be routed from the shared namespace to the diverted one based on the divert key
-	Service string `json:"service"`
+	Service string `json:"service,omitempty"`
+	// HTTPRoute of the shared namespace whose host is diverted: the diverted namespace gets its own host for it,
+	// which sets the divert key on every request
+	HTTPRoute string `json:"httpRoute,omitempty"`
 	// DivertKey is the value to be set in the Okteto divert HTTP header when traffic to the target service
 	// should be routed from the shared namespace to the diverted one
 	DivertKey string `json:"divertKey"`

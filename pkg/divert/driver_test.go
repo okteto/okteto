@@ -61,10 +61,32 @@ func TestNew_NotOktetoContext(t *testing.T) {
 func TestNew_GatewayAPIDriver(t *testing.T) {
 	setOktetoContext(t, true)
 
-	d, err := New(&model.DivertDeploy{Driver: constants.OktetoDivertGatewayAPIDriver, Namespace: "staging"}, "app", "test", fake.NewSimpleClientset(), io.NewIOController())
+	d, err := New(&model.DivertDeploy{Driver: constants.OktetoDivertGatewayAPIDriver, Services: []model.DivertService{{Name: "api", Namespace: "staging"}}}, "app", "test", fake.NewSimpleClientset(), io.NewIOController())
 
 	require.NoError(t, err)
 	require.IsType(t, &gatewayapi.Driver{}, d)
+}
+
+// Older CLIs send the namespace to divert to the remote runner, which the driver no longer supports
+func TestNew_GatewayAPIDriverWithNamespace(t *testing.T) {
+	tests := []struct {
+		name   string
+		driver string
+	}{
+		{name: "gateway-api", driver: constants.OktetoDivertGatewayAPIDriver},
+		{name: "legacy nginx", driver: constants.OktetoDivertLegacyNginxDriver},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			setOktetoContext(t, true)
+
+			d, err := New(&model.DivertDeploy{Driver: tt.driver, Namespace: "staging"}, "app", "test", fake.NewSimpleClientset(), io.NewIOController())
+
+			require.ErrorIs(t, err, model.ErrDivertNamespaceNotSupported)
+			require.Nil(t, d)
+		})
+	}
 }
 
 func TestNew_IstioDriver(t *testing.T) {
@@ -80,7 +102,7 @@ func TestNew_IstioDriver(t *testing.T) {
 func TestNew_LegacyNginxDriver(t *testing.T) {
 	setOktetoContext(t, true)
 
-	d, err := New(&model.DivertDeploy{Driver: "nginx", Namespace: "staging"}, "app", "test", fake.NewSimpleClientset(), io.NewIOController())
+	d, err := New(&model.DivertDeploy{Driver: "nginx", Services: []model.DivertService{{Name: "api", Namespace: "staging"}}}, "app", "test", fake.NewSimpleClientset(), io.NewIOController())
 
 	require.NoError(t, err)
 	require.IsType(t, &gatewayapi.Driver{}, d)

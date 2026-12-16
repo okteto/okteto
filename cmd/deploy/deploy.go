@@ -690,7 +690,7 @@ func (dc *Command) deploy(ctx context.Context, deployOptions *Options, cwd strin
 		oktetoLog.SetStage("")
 	}
 
-	if deployOptions.Manifest.Deploy.Divert != nil && deployOptions.Manifest.Deploy.Divert.Namespace != okteto.GetContext().Namespace {
+	if deployOptions.Manifest.Deploy.Divert != nil && deployOptions.Manifest.Deploy.Divert.IsDivertedFrom(okteto.GetContext().Namespace) {
 		stage := "Deploy Divert"
 		oktetoLog.SetStage(stage)
 		oktetoLog.Information("Running stage '%s'", stage)
