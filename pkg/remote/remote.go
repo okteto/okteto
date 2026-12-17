@@ -104,8 +104,10 @@ RUN /okteto/bin/okteto registrytoken install --force --log-output=json
 {{ if .InstallGitCredentialHelper }}RUN /okteto/bin/okteto git-credential install --system --log-output=plain || true
 ARG {{ .GitCredentialsEndpointArgName }}{{ end }}
 
+ENV {{ .OktetoFolderEnvVar }}="{{ .OktetoFolder }}"
 RUN \
   {{range $key, $path := .Caches }}--mount=type=cache,id={{cacheID $.RepositoryURL $.ManifestName $.TestName $path}},target={{$path}},sharing=private {{end}}\
+  --mount=type=tmpfs,target={{ .OktetoFolder }} \
   --mount=type=secret,id=known_hosts \
   --mount=type=secret,id={{ .SSHAgentSocketArgName }},env=SSH_AUTH_SOCK \
   --mount=type=secret,id={{ .TokenSecretID }},env={{ .TokenArgName }} \
@@ -154,6 +156,10 @@ const (
 	tokenSecretID        = "OKTETO_REMOTE_RUN_TOKEN"
 	commandFlagsSecretID = "OKTETO_REMOTE_RUN_FLAGS"
 )
+
+// oktetoFolder is the okteto folder of the remote-run RUN. It is a tmpfs mount, so the files the CLI writes there
+// during the run don't take up space in the build cache
+const oktetoFolder = "/okteto/.okteto"
 
 // cacheInvalidationKey returns the key that invalidates the cache of the remote-run RUN. The values the RUN gets as
 // build secrets are part of it, so a run with other values doesn't reuse a cached one
@@ -261,6 +267,8 @@ type dockerfileTemplateProperties struct {
 	InvalidateCacheArgName       string
 	TokenSecretID                string
 	CommandFlagsSecretID         string
+	OktetoFolderEnvVar           string
+	OktetoFolder                 string
 	OktetoDeployable             string
 	GitHubRepositoryArgName      string
 	BuildKitHostArgName          string
@@ -577,6 +585,8 @@ func (r *Runner) createDockerfile(tmpDir string, params *Params) (string, error)
 		InvalidateCacheArgName:        constants.OktetoInvalidateCacheEnvVar,
 		TokenSecretID:                 tokenSecretID,
 		CommandFlagsSecretID:          commandFlagsSecretID,
+		OktetoFolderEnvVar:            constants.OktetoFolderEnvVar,
+		OktetoFolder:                  oktetoFolder,
 		OktetoDeployable:              constants.OktetoDeployableEnvVar,
 		GitHubRepositoryArgName:       model.GithubRepositoryEnvVar,
 		BuildKitHostArgName:           model.OktetoBuildkitHostURLEnvVar,

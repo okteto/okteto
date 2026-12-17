@@ -91,6 +91,7 @@ func Test_deleteContext(t *testing.T) {
 			}
 			defer os.Remove(file)
 			t.Setenv(constants.OktetoHomeEnvVar, filepath.Dir(file))
+			t.Setenv(constants.OktetoFolderEnvVar, t.TempDir())
 			okteto.CurrentStore = tt.ctxStore
 			if err := Delete(tt.toDelete); err == nil && tt.expectedErr || err != nil && !tt.expectedErr {
 				t.Fatal(err)
