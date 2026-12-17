@@ -54,12 +54,6 @@ func New(divert *model.DivertDeploy, name, namespace string, c kubernetes.Interf
 			oktetoLog.Infof("divert driver '%s' received, using the '%s' driver", constants.OktetoDivertLegacyNginxDriver, constants.OktetoDivertGatewayAPIDriver)
 		}
 
-		// Manifests are validated when they are loaded, but an older CLI can send to the remote runner a divert
-		// with the namespace to divert, which the driver would silently ignore
-		if divert.Namespace != "" {
-			return nil, model.ErrDivertNamespaceNotSupported
-		}
-
 		var err error
 		divertClient := k8s.GetNoopDivertClient(ioCtrl)
 

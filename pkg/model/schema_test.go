@@ -197,7 +197,7 @@ func Test_getStructKeys(t *testing.T) {
 				"model.DeployInfo":                  {"compose", "endpoints", "divert", "image", "commands", "remote", "context"},
 				"model.DestroyInfo":                 {"image", "commands", "remote", "context"},
 				"model.Dev":                         {"resources", "selector", "persistentVolume", "securityContext", "probes", "nodeSelector", "metadata", "affinity", "image", "lifecycle", "replicas", "initContainer", "workdir", "name", "container", "serviceAccount", "priorityClassName", "interface", "mode", "imagePullPolicy", "tolerations", "command", "forward", "reverse", "externalVolumes", "secrets", "volumes", "envFiles", "environment", "services", "args", "sync", "timeout", "remote", "sshServerPort", "autocreate"},
-				"model.DivertDeploy":                {"driver", "namespace", "service", "deployment", "services", "virtualServices", "hosts", "port"},
+				"model.DivertDeploy":                {"driver", "services", "virtualServices", "hosts"},
 				"model.DivertHost":                  {"virtualService", "httpRoute", "namespace"},
 				"model.DivertService":               {"name", "namespace"},
 				"model.DivertVirtualService":        {"name", "namespace", "routes"},

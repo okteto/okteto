@@ -155,7 +155,8 @@ var fakeManifest = &model.Manifest{
 			},
 		},
 		Divert: &model.DivertDeploy{
-			Namespace: "staging",
+			Driver:   constants.OktetoDivertGatewayAPIDriver,
+			Services: []model.DivertService{{Name: "api", Namespace: "staging"}},
 		},
 	},
 }

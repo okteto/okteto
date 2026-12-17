@@ -54,10 +54,6 @@ var (
 
 var legacyNginxDriverWarningOnce = sync.Once{}
 
-// ErrDivertNamespaceNotSupported is returned when the divert of the gateway-api driver is configured with the namespace
-// to divert, instead of with the list of services and hosts to divert
-var ErrDivertNamespaceNotSupported = errors.New("the field 'deploy.divert.namespace' is not supported with the gateway-api driver: list the services to divert in 'deploy.divert.services' and the HTTPRoutes whose hosts are diverted in 'deploy.divert.hosts', each one with its namespace")
-
 // Manifest represents an okteto manifest
 type Manifest struct {
 	Fs           afero.Fs                 `json:"-" yaml:"-"`
@@ -157,14 +153,10 @@ type DestroyInfo struct {
 
 // DivertDeploy represents information about the deploy divert configuration
 type DivertDeploy struct {
-	Driver               string                 `json:"driver,omitempty" yaml:"driver,omitempty"`
-	Namespace            string                 `json:"namespace,omitempty" yaml:"namespace,omitempty"`
-	DeprecatedService    string                 `json:"service,omitempty" yaml:"service,omitempty"`
-	DeprecatedDeployment string                 `json:"deployment,omitempty" yaml:"deployment,omitempty"`
-	Services             []DivertService        `json:"services,omitempty" yaml:"services,omitempty"`
-	VirtualServices      []DivertVirtualService `json:"virtualServices,omitempty" yaml:"virtualServices,omitempty"`
-	Hosts                []DivertHost           `json:"hosts,omitempty" yaml:"hosts,omitempty"`
-	DeprecatedPort       int                    `json:"port,omitempty" yaml:"port,omitempty"`
+	Driver          string                 `json:"driver,omitempty" yaml:"driver,omitempty"`
+	Services        []DivertService        `json:"services,omitempty" yaml:"services,omitempty"`
+	VirtualServices []DivertVirtualService `json:"virtualServices,omitempty" yaml:"virtualServices,omitempty"`
+	Hosts           []DivertHost           `json:"hosts,omitempty" yaml:"hosts,omitempty"`
 }
 
 // DivertService represents a service of a shared namespace whose traffic is diverted to the service with the same
@@ -610,9 +602,6 @@ func (d *DivertDeploy) Validate() error {
 }
 
 func (d *DivertDeploy) validateGatewayAPI() error {
-	if d.Namespace != "" {
-		return ErrDivertNamespaceNotSupported
-	}
 	if len(d.VirtualServices) > 0 {
 		return fmt.Errorf("the field 'deploy.divert.virtualServices' is not supported with the gateway-api driver")
 	}
@@ -642,12 +631,6 @@ func (d *DivertDeploy) validateGatewayAPI() error {
 }
 
 func (d *DivertDeploy) validateIstio() error {
-	if d.DeprecatedService != "" {
-		return fmt.Errorf("the field 'deploy.divert.service' is not supported with the istio driver")
-	}
-	if d.Namespace != "" {
-		return fmt.Errorf("the field 'deploy.divert.namespace' is not supported with the istio driver")
-	}
 	if len(d.Services) > 0 {
 		return fmt.Errorf("the field 'deploy.divert.services' is not supported with the istio driver")
 	}
@@ -676,9 +659,8 @@ func (d *DivertDeploy) validateIstio() error {
 	return nil
 }
 
-// SharedNamespaces returns the namespaces the divert configuration takes traffic from, without duplicates: the one
-// of the configuration first, then the ones of its services and then the ones of its hosts, in the order they are
-// declared
+// SharedNamespaces returns the namespaces the divert configuration takes traffic from, without duplicates: the ones
+// of its services and then the ones of its hosts, in the order they are declared
 func (d *DivertDeploy) SharedNamespaces() []string {
 	result := []string{}
 	add := func(namespace string) {
@@ -687,7 +669,6 @@ func (d *DivertDeploy) SharedNamespaces() []string {
 		}
 		result = append(result, namespace)
 	}
-	add(d.Namespace)
 	for i := range d.Services {
 		add(d.Services[i].Namespace)
 	}
@@ -702,7 +683,7 @@ func (d *DivertDeploy) SharedNamespaces() []string {
 // gateway-api driver declares the namespace of what it diverts in its services and hosts
 func (d *DivertDeploy) IsDivertedFrom(namespace string) bool {
 	if d.Driver != constants.OktetoDivertGatewayAPIDriver && d.Driver != constants.OktetoDivertLegacyNginxDriver {
-		return d.Namespace != namespace
+		return true
 	}
 	shared := d.SharedNamespaces()
 	for i := range shared {
@@ -724,10 +705,6 @@ func (m *Manifest) setDefaults() error {
 				oktetoLog.Warning("The divert driver '%s' is deprecated and will be removed in a future version. Use '%s' instead", constants.OktetoDivertLegacyNginxDriver, constants.OktetoDivertGatewayAPIDriver)
 			})
 			m.Deploy.Divert.Driver = constants.OktetoDivertGatewayAPIDriver
-		}
-		m.Deploy.Divert.Namespace, err = env.ExpandEnvIfNotEmpty(m.Deploy.Divert.Namespace)
-		if err != nil {
-			return err
 		}
 		for i := range m.Deploy.Divert.Services {
 			m.Deploy.Divert.Services[i].Name, err = env.ExpandEnvIfNotEmpty(m.Deploy.Divert.Services[i].Name)
@@ -1166,11 +1143,7 @@ func (m *Manifest) ValidateForCLIOnly() error {
 func (d *DivertDeploy) IsEmpty() bool {
 	return d == nil ||
 		d.Driver == "" &&
-			d.Namespace == "" &&
 			len(d.Services) == 0 &&
 			len(d.VirtualServices) == 0 &&
-			len(d.Hosts) == 0 &&
-			d.DeprecatedService == "" &&
-			d.DeprecatedDeployment == "" &&
-			d.DeprecatedPort == 0
+			len(d.Hosts) == 0
 }

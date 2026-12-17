@@ -356,34 +356,6 @@ func Test_validateDivert(t *testing.T) {
 			expectedErr: nil,
 		},
 		{
-			name: "gateway-api-ok-with-deprecated-fields",
-			divert: DivertDeploy{
-				Driver:               constants.OktetoDivertGatewayAPIDriver,
-				Services:             []DivertService{{Name: "api", Namespace: "staging"}},
-				DeprecatedService:    "service",
-				DeprecatedPort:       8080,
-				DeprecatedDeployment: "deployment",
-			},
-			expectedErr: nil,
-		},
-		{
-			name: "gateway-api-ko-with-namespace",
-			divert: DivertDeploy{
-				Driver:    constants.OktetoDivertGatewayAPIDriver,
-				Namespace: "staging",
-			},
-			expectedErr: ErrDivertNamespaceNotSupported,
-		},
-		{
-			name: "gateway-api-ko-with-namespace-and-services",
-			divert: DivertDeploy{
-				Driver:    constants.OktetoDivertGatewayAPIDriver,
-				Namespace: "staging",
-				Services:  []DivertService{{Name: "api", Namespace: "staging"}},
-			},
-			expectedErr: ErrDivertNamespaceNotSupported,
-		},
-		{
 			name: "gateway-api-ko-without-services-and-hosts",
 			divert: DivertDeploy{
 				Driver: constants.OktetoDivertGatewayAPIDriver,
@@ -447,15 +419,6 @@ func Test_validateDivert(t *testing.T) {
 				Hosts:           []DivertHost{{VirtualService: "vs", Namespace: "staging"}},
 			},
 			expectedErr: nil,
-		},
-		{
-			name: "istio-ko-with-namespace",
-			divert: DivertDeploy{
-				Driver:          constants.OktetoDivertIstioDriver,
-				Namespace:       "staging",
-				VirtualServices: []DivertVirtualService{{Name: "vs", Namespace: "staging"}},
-			},
-			expectedErr: fmt.Errorf("the field 'deploy.divert.namespace' is not supported with the istio driver"),
 		},
 		{
 			name: "istio-ko-with-services",
@@ -1916,14 +1879,10 @@ func TestRead(t *testing.T) {
 					ComposeSection: nil,
 					Endpoints:      nil,
 					Divert: &DivertDeploy{
-						Driver:               "gateway-api",
-						Namespace:            "",
-						DeprecatedService:    "",
-						DeprecatedDeployment: "",
-						Services:             []DivertService{{Name: "service-b", Namespace: "staging"}},
-						VirtualServices:      nil,
-						Hosts:                nil,
-						DeprecatedPort:       0,
+						Driver:          "gateway-api",
+						Services:        []DivertService{{Name: "service-b", Namespace: "staging"}},
+						VirtualServices: nil,
+						Hosts:           nil,
 					},
 					Image:    "",
 					Commands: nil,
@@ -2353,13 +2312,6 @@ func TestDivertDeployIsEmpty(t *testing.T) {
 			want: false,
 		},
 		{
-			name: "Non-empty Namespace",
-			d: &DivertDeploy{
-				Namespace: "default",
-			},
-			want: false,
-		},
-		{
 			name: "Non-empty VirtualServices",
 			d: &DivertDeploy{
 				VirtualServices: []DivertVirtualService{
@@ -2393,31 +2345,9 @@ func TestDivertDeployIsEmpty(t *testing.T) {
 			want: false,
 		},
 		{
-			name: "Non-empty DeprecatedService",
-			d: &DivertDeploy{
-				DeprecatedService: "old-service",
-			},
-			want: false,
-		},
-		{
-			name: "Non-empty DeprecatedDeployment",
-			d: &DivertDeploy{
-				DeprecatedDeployment: "old-deployment",
-			},
-			want: false,
-		},
-		{
-			name: "Non-zero DeprecatedPort",
-			d: &DivertDeploy{
-				DeprecatedPort: 8080,
-			},
-			want: false,
-		},
-		{
 			name: "Multiple non-empty fields",
 			d: &DivertDeploy{
-				Driver:    "driver",
-				Namespace: "namespace",
+				Driver: "driver",
 				VirtualServices: []DivertVirtualService{
 					{
 						Name: "vs1",
@@ -2428,9 +2358,6 @@ func TestDivertDeployIsEmpty(t *testing.T) {
 						VirtualService: "vs1",
 					},
 				},
-				DeprecatedService:    "ds",
-				DeprecatedDeployment: "dd",
-				DeprecatedPort:       9090,
 			},
 			want: false,
 		},
@@ -2510,18 +2437,6 @@ deploy:
 	require.EqualError(t, err, "the field 'deploy.divert.virtualServices' is not supported with the gateway-api driver")
 }
 
-func TestRead_RejectsDivertNamespaceWithGatewayAPIDriver(t *testing.T) {
-	manifest := []byte(`
-deploy:
-  divert:
-    namespace: staging`)
-
-	_, err := Read(manifest)
-
-	require.ErrorIs(t, err, ErrDivertNamespaceNotSupported)
-	require.EqualError(t, err, "the field 'deploy.divert.namespace' is not supported with the gateway-api driver: list the services to divert in 'deploy.divert.services' and the HTTPRoutes whose hosts are diverted in 'deploy.divert.hosts', each one with its namespace")
-}
-
 func TestRead_GatewayAPIDivert(t *testing.T) {
 	t.Setenv("SHARED_NAMESPACE", "staging")
 	t.Setenv("DIVERTED_SERVICE", "api")
@@ -2584,11 +2499,6 @@ func TestDivertDeploy_SharedNamespaces(t *testing.T) {
 			divert: DivertDeploy{
 				Hosts: []DivertHost{{HTTPRoute: "frontend", Namespace: "staging"}},
 			},
-			expected: []string{"staging"},
-		},
-		{
-			name:     "namespace sent by an older CLI",
-			divert:   DivertDeploy{Namespace: "staging"},
 			expected: []string{"staging"},
 		},
 	}
