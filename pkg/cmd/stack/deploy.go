@@ -72,6 +72,7 @@ type buildTrackerInterface interface {
 // Divert is the interface for the divert operations needed for stacks command
 type Divert interface {
 	UpdatePod(spec apiv1.PodSpec) apiv1.PodSpec
+	UpdateHTTPRoute(route metav1.Object)
 }
 
 // Stack is the executor of stack commands

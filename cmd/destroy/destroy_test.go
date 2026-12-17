@@ -159,6 +159,10 @@ func (fd *fakeDivertDriver) UpdateVirtualService(vs *istioNetworkingV1beta1.Virt
 	fd.Called(vs)
 }
 
+func (fd *fakeDivertDriver) UpdateHTTPRoute(route metav1.Object) {
+	fd.Called(route)
+}
+
 type fakePipelineDestroyer struct {
 	mock.Mock
 }

@@ -30,8 +30,8 @@ import (
 	"github.com/okteto/okteto/pkg/okteto"
 	istioNetworkingV1beta1 "istio.io/api/networking/v1beta1"
 	apiv1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
-	gatewayclientset "sigs.k8s.io/gateway-api/pkg/client/clientset/versioned"
 )
 
 type Driver interface {
@@ -39,6 +39,8 @@ type Driver interface {
 	Destroy(ctx context.Context) error
 	UpdatePod(spec apiv1.PodSpec) apiv1.PodSpec
 	UpdateVirtualService(vs *istioNetworkingV1beta1.VirtualService)
+	// UpdateHTTPRoute modifies an HTTPRoute that is being deployed by the manifest with the divert section
+	UpdateHTTPRoute(route metav1.Object)
 }
 
 func New(divert *model.DivertDeploy, name, namespace string, c kubernetes.Interface, ioCtrl *io.Controller) (Driver, error) {
@@ -66,7 +68,7 @@ func New(divert *model.DivertDeploy, name, namespace string, c kubernetes.Interf
 		}
 
 		manager := NewManager(divertClient)
-		return gatewayapi.New(divert, name, namespace, getGatewayClient, manager), nil
+		return gatewayapi.New(divert, name, namespace, manager), nil
 	case constants.OktetoDivertIstioDriver:
 		ic, err := virtualservices.GetIstioClient()
 		if err != nil {
@@ -77,15 +79,6 @@ func New(divert *model.DivertDeploy, name, namespace string, c kubernetes.Interf
 	default:
 		return nil, fmt.Errorf("the divert driver '%s' isn't supported", divert.Driver)
 	}
-}
-
-// getGatewayClient returns the client of the Gateway API resources of the cluster of the current context
-func getGatewayClient() (gatewayclientset.Interface, error) {
-	_, config, err := okteto.NewK8sClientProvider().Provide(okteto.GetContext().Cfg)
-	if err != nil {
-		return nil, err
-	}
-	return gatewayclientset.NewForConfig(config)
 }
 
 // NewNoop returns a new noop driver for divert. Useful for cases in which divert is not defined

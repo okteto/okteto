@@ -14,88 +14,38 @@
 package gatewayapi
 
 import (
-	"context"
-	"encoding/json"
-	"fmt"
-
 	"github.com/okteto/okteto/pkg/divert/k8s"
-	oktetoLog "github.com/okteto/okteto/pkg/log"
 	"github.com/okteto/okteto/pkg/model"
-	k8sErrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
-	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	gatewayclientset "sigs.k8s.io/gateway-api/pkg/client/clientset/versioned"
 )
 
 // divertRouteLabel is the label of the HTTPRoutes the divert controller creates to route the traffic between services
 const divertRouteLabel = "divert.okteto.com/route"
 
-// injectDivertHeaderIntoHTTPRoutes applies the divert header annotation to the HTTPRoutes of the developer namespace, so the requests
-// to their hosts carry the divert key of the namespace. The HTTPRoutes managed by the divert controller are skipped:
-// it is the one that decides the headers they set.
-func (d *Driver) injectDivertHeaderIntoHTTPRoutes(ctx context.Context) error {
-	gatewayClient, err := d.getGatewayClient()
-	if err != nil {
-		return fmt.Errorf("error creating gateway api client: %w", err)
+// UpdateHTTPRoute sets the divert header annotation of an HTTPRoute deployed by the manifest with the divert section,
+// so the requests to its hosts carry the divert key of the developer namespace. The HTTPRoutes managed by the divert
+// controller are skipped: it is the one that decides the headers they set.
+func (d *Driver) UpdateHTTPRoute(route metav1.Object) {
+	if isManagedByDivertController(route) {
+		return
 	}
 
-	routes, err := gatewayClient.GatewayV1().HTTPRoutes(d.namespace).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		// The Gateway API is not installed in the cluster: there are no HTTPRoutes to divert
-		if k8sErrors.IsNotFound(err) {
-			oktetoLog.Infof("skipping the divert header of httproutes: %s", err)
-			return nil
-		}
-		return fmt.Errorf("error listing the httproutes of the namespace '%s': %w", d.namespace, err)
+	annotations := route.GetAnnotations()
+	if annotations == nil {
+		annotations = map[string]string{}
 	}
-
-	for i := range routes.Items {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		route := &routes.Items[i]
-		if isManagedByDivertController(route) {
-			continue
-		}
-		if err := d.injectDivertHeaderIntoHTTPRoute(ctx, gatewayClient, route); err != nil {
-			return fmt.Errorf("error setting the divert header of httproute %s/%s: %w", route.Namespace, route.Name, err)
-		}
-	}
-	return nil
-}
-
-// injectDivertHeaderIntoHTTPRoute applies the divert header annotation to an HTTPRoute of the developer namespace.
-// It uses a merge patch so the API server applies the annotation over the latest version of the HTTPRoute
-func (d *Driver) injectDivertHeaderIntoHTTPRoute(ctx context.Context, gatewayClient gatewayclientset.Interface, route *gatewayv1.HTTPRoute) error {
-	if route.Annotations[model.OktetoDivertHeaderAnnotation] == d.namespace {
-		return nil
-	}
-
-	patch, err := json.Marshal(map[string]any{
-		"metadata": map[string]any{
-			"annotations": map[string]string{
-				model.OktetoDivertHeaderAnnotation: d.namespace,
-			},
-		},
-	})
-	if err != nil {
-		return err
-	}
-
-	oktetoLog.Infof("patching httproute %s/%s", route.Namespace, route.Name)
-	_, err = gatewayClient.GatewayV1().HTTPRoutes(d.namespace).Patch(ctx, route.Name, types.MergePatchType, patch, metav1.PatchOptions{})
-	return err
+	annotations[model.OktetoDivertHeaderAnnotation] = d.namespace
+	route.SetAnnotations(annotations)
 }
 
 // isManagedByDivertController returns true for the HTTPRoutes the divert controller creates: the ones that route the
 // traffic between services, and the ones it generates for the diverted hosts, which are owned by a divert resource
-func isManagedByDivertController(route *gatewayv1.HTTPRoute) bool {
-	if _, ok := route.Labels[divertRouteLabel]; ok {
+func isManagedByDivertController(route metav1.Object) bool {
+	if _, ok := route.GetLabels()[divertRouteLabel]; ok {
 		return true
 	}
-	for i := range route.OwnerReferences {
-		if route.OwnerReferences[i].Kind == k8s.DivertKind {
+	for _, owner := range route.GetOwnerReferences() {
+		if owner.Kind == k8s.DivertKind {
 			return true
 		}
 	}

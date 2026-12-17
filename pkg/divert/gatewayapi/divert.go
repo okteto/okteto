@@ -27,7 +27,6 @@ import (
 	apiv1 "k8s.io/api/core/v1"
 	k8sErrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	gatewayclientset "sigs.k8s.io/gateway-api/pkg/client/clientset/versioned"
 )
 
 const (
@@ -45,26 +44,20 @@ type DivertManager interface {
 	Delete(ctx context.Context, name, namespace string) error
 }
 
-// GatewayClientProvider returns the client of the Gateway API resources of the cluster. It is only called when the
-// divert is deployed, which is when the driver needs the client
-type GatewayClientProvider func() (gatewayclientset.Interface, error)
-
 // Driver implements the gateway-api divert driver
 type Driver struct {
-	getGatewayClient GatewayClientProvider
-	name             string
-	namespace        string
-	divert           model.DivertDeploy
-	divertManager    DivertManager
+	name          string
+	namespace     string
+	divert        model.DivertDeploy
+	divertManager DivertManager
 }
 
-func New(divert *model.DivertDeploy, name, namespace string, getGatewayClient GatewayClientProvider, divertManager DivertManager) *Driver {
+func New(divert *model.DivertDeploy, name, namespace string, divertManager DivertManager) *Driver {
 	return &Driver{
-		name:             name,
-		namespace:        namespace,
-		divert:           *divert,
-		getGatewayClient: getGatewayClient,
-		divertManager:    divertManager,
+		name:          name,
+		namespace:     namespace,
+		divert:        *divert,
+		divertManager: divertManager,
 	}
 }
 
@@ -84,10 +77,6 @@ func (d *Driver) Deploy(ctx context.Context) error {
 
 	if err := d.deleteOrphanDiverts(ctx, existing, diverts); err != nil {
 		return fmt.Errorf("error deleting orphan divert resources: %w", err)
-	}
-
-	if err := d.injectDivertHeaderIntoHTTPRoutes(ctx); err != nil {
-		return err
 	}
 
 	oktetoLog.StopSpinner()

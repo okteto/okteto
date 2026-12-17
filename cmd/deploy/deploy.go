@@ -1068,7 +1068,7 @@ func (dc *Command) deployStack(ctx context.Context, opts *Options) error {
 		if err != nil {
 			return fmt.Errorf("error creating httproute client: %w", err)
 		}
-		endpointDeployer = stack.NewHTTPRouteDeployer(httpRouteClient, composeSectionInfo.Stack.Name, composeSectionInfo.Stack.Namespace, clusterMetadata)
+		endpointDeployer = stack.NewHTTPRouteDeployer(httpRouteClient, composeSectionInfo.Stack.Name, composeSectionInfo.Stack.Namespace, clusterMetadata, divertDriver)
 	} else {
 		// Create Ingress deployer
 		ingressClient, err := ingresses.GetClient(c)

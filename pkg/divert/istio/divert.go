@@ -25,6 +25,7 @@ import (
 	istioclientset "istio.io/client-go/pkg/clientset/versioned"
 	apiv1 "k8s.io/api/core/v1"
 	k8sErrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 )
 
@@ -138,6 +139,9 @@ func (d *Driver) UpdatePod(pod apiv1.PodSpec) apiv1.PodSpec {
 func (d *Driver) UpdateVirtualService(vs *istioNetworkingV1beta1.VirtualService) {
 	d.injectDivertHeader(vs)
 }
+
+// UpdateHTTPRoute implements the interface divert.Driver. The istio driver doesn't change HTTPRoutes
+func (*Driver) UpdateHTTPRoute(_ metav1.Object) {}
 
 func (d *Driver) retryTranslateDivertVirtualService(ctx context.Context, divertVS model.DivertVirtualService) error {
 	var err error

@@ -29,8 +29,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
-	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
-	gatewayfake "sigs.k8s.io/gateway-api/pkg/client/clientset/versioned/fake"
 )
 
 type fakeDivertManager struct {
@@ -602,9 +600,6 @@ func Test_describe(t *testing.T) {
 
 func Test_Deploy(t *testing.T) {
 	ctx := context.Background()
-	ownRoute := &gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "cindy"}}
-	gatewayClient := gatewayfake.NewSimpleClientset(ownRoute)
-
 	orphan := newDivert("test-old", k8s.DivertSpec{Service: "old", SharedNamespace: "staging"})
 	dm := &fakeDivertManager{}
 	dm.On("List", mock.Anything, "cindy").Return([]*k8s.Divert{orphan}, nil).Once()
@@ -615,15 +610,12 @@ func Test_Deploy(t *testing.T) {
 	d := New(&model.DivertDeploy{
 		Services: []model.DivertService{{Name: "api", Namespace: "staging"}},
 		Hosts:    []model.DivertHost{{HTTPRoute: "frontend", Namespace: "staging"}},
-	}, "test", "cindy", gatewayClientProvider(gatewayClient), dm)
+	}, "test", "cindy", dm)
 
 	err := d.Deploy(ctx)
 
 	require.NoError(t, err)
 	dm.AssertExpectations(t)
-	require.Equal(t, map[string]map[string]string{
-		"api": {model.OktetoDivertHeaderAnnotation: "cindy"},
-	}, httpRouteAnnotations(t, gatewayClient, "cindy"))
 }
 
 func Test_Deploy_ListError(t *testing.T) {
@@ -632,7 +624,7 @@ func Test_Deploy_ListError(t *testing.T) {
 
 	d := New(&model.DivertDeploy{
 		Services: []model.DivertService{{Name: "api", Namespace: "staging"}},
-	}, "test", "cindy", gatewayClientProvider(gatewayfake.NewSimpleClientset()), dm)
+	}, "test", "cindy", dm)
 
 	err := d.Deploy(context.Background())
 
@@ -649,7 +641,7 @@ func Test_Deploy_DeleteOrphanError(t *testing.T) {
 
 	d := New(&model.DivertDeploy{
 		Services: []model.DivertService{{Name: "api", Namespace: "staging"}},
-	}, "test", "cindy", gatewayClientProvider(gatewayfake.NewSimpleClientset()), dm)
+	}, "test", "cindy", dm)
 
 	err := d.Deploy(context.Background())
 

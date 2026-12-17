@@ -17,6 +17,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/okteto/okteto/pkg/divert"
 	"github.com/okteto/okteto/pkg/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -37,6 +38,10 @@ func (*fakeDivertDriver) UpdatePod(podSpec apiv1.PodSpec) apiv1.PodSpec {
 
 func (*fakeDivertDriver) UpdateVirtualService(vs *istioNetworkingV1beta1.VirtualService) {
 	vs.Hosts = []string{"diverted.example.com"}
+}
+
+func (*fakeDivertDriver) UpdateHTTPRoute(route metav1.Object) {
+	route.SetAnnotations(map[string]string{"diverted": "true"})
 }
 
 func (*fakeDivertDriver) Deploy(_ context.Context) error {
@@ -346,4 +351,68 @@ func TestTranslatorModifyUnstructured(t *testing.T) {
 	// Verify annotations were added
 	annotations := unstructuredObj.GetAnnotations()
 	assert.Equal(t, "true", annotations[model.OktetoSampleAnnotation])
+}
+
+func newUnstructured(apiVersion, kind string) *unstructured.Unstructured {
+	return &unstructured.Unstructured{
+		Object: map[string]interface{}{
+			"apiVersion": apiVersion,
+			"kind":       kind,
+			"metadata": map[string]interface{}{
+				"name":      "api",
+				"namespace": "default",
+			},
+		},
+	}
+}
+
+func TestTranslatorModifyUnstructuredHTTPRoute(t *testing.T) {
+	tests := []struct {
+		name         string
+		obj          *unstructured.Unstructured
+		divertDriver divert.Driver
+		expected     map[string]string
+	}{
+		{
+			name:         "httproute with divert",
+			obj:          newUnstructured("gateway.networking.k8s.io/v1", "HTTPRoute"),
+			divertDriver: &fakeDivertDriver{},
+			expected:     map[string]string{"diverted": "true"},
+		},
+		{
+			name:         "httproute of an older version with divert",
+			obj:          newUnstructured("gateway.networking.k8s.io/v1beta1", "HTTPRoute"),
+			divertDriver: &fakeDivertDriver{},
+			expected:     map[string]string{"diverted": "true"},
+		},
+		{
+			name:     "httproute without divert",
+			obj:      newUnstructured("gateway.networking.k8s.io/v1", "HTTPRoute"),
+			expected: map[string]string{model.OktetoSampleAnnotation: "true"},
+		},
+		{
+			name:         "other kind of the gateway api with divert",
+			obj:          newUnstructured("gateway.networking.k8s.io/v1", "GRPCRoute"),
+			divertDriver: &fakeDivertDriver{},
+			expected:     map[string]string{model.OktetoSampleAnnotation: "true"},
+		},
+		{
+			name:         "httproute of another group with divert",
+			obj:          newUnstructured("example.com/v1", "HTTPRoute"),
+			divertDriver: &fakeDivertDriver{},
+			expected:     map[string]string{model.OktetoSampleAnnotation: "true"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			translator := newTranslator("test-deployer", tt.divertDriver)
+
+			err := translator.Modify(tt.obj)
+
+			require.NoError(t, err)
+			require.Equal(t, tt.expected, tt.obj.GetAnnotations())
+			require.Equal(t, "test-deployer", tt.obj.GetLabels()[model.DeployedByLabel])
+		})
+	}
 }
