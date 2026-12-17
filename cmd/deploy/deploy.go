@@ -99,6 +99,9 @@ type Options struct {
 	Wait                  bool
 	ShowCTA               bool
 
+	// inheritedDivert is true when the divert configuration of the manifest comes from the deploy that runs this one
+	inheritedDivert bool
+
 	// CatalogSecretVariables are the catalog secret variables of the development environment. They are read from the
 	// env before any variable is loaded
 	CatalogSecretVariables catalog.SecretVariables
@@ -381,6 +384,9 @@ func (dc *Command) Run(ctx context.Context, deployOptions *Options) error {
 	}
 	deployOptions.Manifest = manifest
 	oktetoLog.Debug("found okteto manifest")
+	if err := inheritDivert(deployOptions); err != nil {
+		return err
+	}
 	dc.PipelineType = deployOptions.Manifest.Type
 
 	if deployOptions.Manifest.Deploy == nil && !deployOptions.Manifest.HasDependencies() {
@@ -690,7 +696,8 @@ func (dc *Command) deploy(ctx context.Context, deployOptions *Options, cwd strin
 		oktetoLog.SetStage("")
 	}
 
-	if deployOptions.Manifest.Deploy.Divert != nil && deployOptions.Manifest.Deploy.Divert.IsDivertedFrom(okteto.GetContext().Namespace) {
+	// An inherited divert is already deployed by the deploy that runs this one
+	if deployOptions.Manifest.Deploy.Divert != nil && !deployOptions.inheritedDivert && deployOptions.Manifest.Deploy.Divert.IsDivertedFrom(okteto.GetContext().Namespace) {
 		stage := "Deploy Divert"
 		oktetoLog.SetStage(stage)
 		oktetoLog.Information("Running stage '%s'", stage)
@@ -866,6 +873,29 @@ func resolveIsRedeploy(ctx context.Context, name, namespace string, c kubernetes
 // deployDependencies deploys the dependencies of the manifest following their depends_on graph, and prints their
 // output under the dependencies stage. It returns when the dependencies the deploy waits for have been deployed
 // and the rest have been scheduled, or after a failure once the running ones have finished
+// inheritDivert sets, on a manifest without divert configuration, the one of the deploy that runs this deploy in its
+// commands, if any. The resources this deploy creates are then modified for divert as the ones of that deploy are,
+// which lets a manifest with only the divert configuration deploy the manifest of the application
+func inheritDivert(deployOptions *Options) error {
+	if !env.LoadBoolean(constants.OktetoWithinDeployCommandContextEnvVar) {
+		return nil
+	}
+	if deployOptions.Manifest.Deploy == nil || deployOptions.Manifest.Deploy.Divert != nil {
+		return nil
+	}
+	inherited, err := model.GetInheritedDivert()
+	if err != nil {
+		return err
+	}
+	if inherited == nil {
+		return nil
+	}
+	oktetoLog.Infof("inheriting the divert configuration of the deploy running this one")
+	deployOptions.Manifest.Deploy.Divert = inherited
+	deployOptions.inheritedDivert = true
+	return nil
+}
+
 func (dc *Command) deployDependencies(ctx context.Context, deployOptions *Options) error {
 	section := deployOptions.Manifest.Dependencies
 	if len(section) == 0 {
