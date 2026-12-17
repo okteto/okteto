@@ -86,7 +86,7 @@ func (d *Driver) Deploy(ctx context.Context) error {
 		return fmt.Errorf("error deleting orphan divert resources: %w", err)
 	}
 
-	if err := d.divertHTTPRoutes(ctx); err != nil {
+	if err := d.injectDivertHeaderIntoHTTPRoutes(ctx); err != nil {
 		return err
 	}
 

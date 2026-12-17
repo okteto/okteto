@@ -70,7 +70,7 @@ func patchActions(c *gatewayfake.Clientset) int {
 	return count
 }
 
-func Test_divertHTTPRoutes(t *testing.T) {
+func Test_injectDivertHeaderIntoHTTPRoutes(t *testing.T) {
 	generated := newHTTPRoute("frontend", "cindy", nil)
 	generated.OwnerReferences = []metav1.OwnerReference{{APIVersion: "okteto.com/v1", Kind: "Divert", Name: "test-httproute-frontend"}}
 	mesh := newHTTPRoute("okteto-api", "cindy", nil)
@@ -90,7 +90,7 @@ func Test_divertHTTPRoutes(t *testing.T) {
 	)
 	d := &Driver{name: "test", namespace: "cindy", getGatewayClient: gatewayClientProvider(c)}
 
-	err := d.divertHTTPRoutes(context.Background())
+	err := d.injectDivertHeaderIntoHTTPRoutes(context.Background())
 
 	require.NoError(t, err)
 	require.Equal(t, map[string]map[string]string{
@@ -106,72 +106,72 @@ func Test_divertHTTPRoutes(t *testing.T) {
 	require.Equal(t, 4, patchActions(c))
 }
 
-func Test_divertHTTPRoutes_NoRoutes(t *testing.T) {
+func Test_injectDivertHeaderIntoHTTPRoutes_NoRoutes(t *testing.T) {
 	c := gatewayfake.NewSimpleClientset()
 	d := &Driver{name: "test", namespace: "cindy", getGatewayClient: gatewayClientProvider(c)}
 
-	err := d.divertHTTPRoutes(context.Background())
+	err := d.injectDivertHeaderIntoHTTPRoutes(context.Background())
 
 	require.NoError(t, err)
 	require.Zero(t, patchActions(c))
 }
 
-func Test_divertHTTPRoutes_GatewayAPINotInstalled(t *testing.T) {
+func Test_injectDivertHeaderIntoHTTPRoutes_GatewayAPINotInstalled(t *testing.T) {
 	c := gatewayfake.NewSimpleClientset()
 	c.PrependReactor("list", "httproutes", func(k8stesting.Action) (bool, runtime.Object, error) {
 		return true, nil, k8sErrors.NewNotFound(schema.GroupResource{Group: "gateway.networking.k8s.io", Resource: "httproutes"}, "")
 	})
 	d := &Driver{name: "test", namespace: "cindy", getGatewayClient: gatewayClientProvider(c)}
 
-	err := d.divertHTTPRoutes(context.Background())
+	err := d.injectDivertHeaderIntoHTTPRoutes(context.Background())
 
 	require.NoError(t, err)
 }
 
-func Test_divertHTTPRoutes_ClientError(t *testing.T) {
+func Test_injectDivertHeaderIntoHTTPRoutes_ClientError(t *testing.T) {
 	d := &Driver{name: "test", namespace: "cindy", getGatewayClient: func() (gatewayclientset.Interface, error) {
 		return nil, assert.AnError
 	}}
 
-	err := d.divertHTTPRoutes(context.Background())
+	err := d.injectDivertHeaderIntoHTTPRoutes(context.Background())
 
 	require.ErrorIs(t, err, assert.AnError)
 	require.ErrorContains(t, err, "error creating gateway api client")
 }
 
-func Test_divertHTTPRoutes_ListError(t *testing.T) {
+func Test_injectDivertHeaderIntoHTTPRoutes_ListError(t *testing.T) {
 	c := gatewayfake.NewSimpleClientset()
 	c.PrependReactor("list", "httproutes", func(k8stesting.Action) (bool, runtime.Object, error) {
 		return true, nil, assert.AnError
 	})
 	d := &Driver{name: "test", namespace: "cindy", getGatewayClient: gatewayClientProvider(c)}
 
-	err := d.divertHTTPRoutes(context.Background())
+	err := d.injectDivertHeaderIntoHTTPRoutes(context.Background())
 
 	require.ErrorIs(t, err, assert.AnError)
 	require.ErrorContains(t, err, "error listing the httproutes of the namespace 'cindy'")
 }
 
-func Test_divertHTTPRoutes_PatchError(t *testing.T) {
+func Test_injectDivertHeaderIntoHTTPRoutes_PatchError(t *testing.T) {
 	c := gatewayfake.NewSimpleClientset(newHTTPRoute("api", "cindy", nil))
 	c.PrependReactor("patch", "httproutes", func(k8stesting.Action) (bool, runtime.Object, error) {
 		return true, nil, assert.AnError
 	})
 	d := &Driver{name: "test", namespace: "cindy", getGatewayClient: gatewayClientProvider(c)}
 
-	err := d.divertHTTPRoutes(context.Background())
+	err := d.injectDivertHeaderIntoHTTPRoutes(context.Background())
 
 	require.ErrorIs(t, err, assert.AnError)
-	require.ErrorContains(t, err, "error diverting httproute cindy/api")
+	require.ErrorContains(t, err, "error setting the divert header of httproute cindy/api")
 }
 
-func Test_divertHTTPRoutes_ContextCancelled(t *testing.T) {
+func Test_injectDivertHeaderIntoHTTPRoutes_ContextCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	c := gatewayfake.NewSimpleClientset(newHTTPRoute("api", "cindy", nil))
 	d := &Driver{name: "test", namespace: "cindy", getGatewayClient: gatewayClientProvider(c)}
 
-	err := d.divertHTTPRoutes(ctx)
+	err := d.injectDivertHeaderIntoHTTPRoutes(ctx)
 
 	require.ErrorIs(t, err, context.Canceled)
 	require.Zero(t, patchActions(c))
@@ -186,7 +186,7 @@ func Test_divertHTTPRoute_KeepsConcurrentChanges(t *testing.T) {
 	c := gatewayfake.NewSimpleClientset(current)
 	d := &Driver{name: "test", namespace: "cindy", getGatewayClient: gatewayClientProvider(c)}
 
-	err := d.divertHTTPRoute(ctx, c, listed)
+	err := d.injectDivertHeaderIntoHTTPRoute(ctx, c, listed)
 
 	require.NoError(t, err)
 	result, err := c.GatewayV1().HTTPRoutes("cindy").Get(ctx, "api", metav1.GetOptions{})

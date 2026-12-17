@@ -31,10 +31,10 @@ import (
 // divertRouteLabel is the label of the HTTPRoutes the divert controller creates to route the traffic between services
 const divertRouteLabel = "divert.okteto.com/route"
 
-// divertHTTPRoutes applies the divert header annotation to the HTTPRoutes of the developer namespace, so the requests
+// injectDivertHeaderIntoHTTPRoutes applies the divert header annotation to the HTTPRoutes of the developer namespace, so the requests
 // to their hosts carry the divert key of the namespace. The HTTPRoutes managed by the divert controller are skipped:
 // it is the one that decides the headers they set.
-func (d *Driver) divertHTTPRoutes(ctx context.Context) error {
+func (d *Driver) injectDivertHeaderIntoHTTPRoutes(ctx context.Context) error {
 	gatewayClient, err := d.getGatewayClient()
 	if err != nil {
 		return fmt.Errorf("error creating gateway api client: %w", err)
@@ -44,7 +44,7 @@ func (d *Driver) divertHTTPRoutes(ctx context.Context) error {
 	if err != nil {
 		// The Gateway API is not installed in the cluster: there are no HTTPRoutes to divert
 		if k8sErrors.IsNotFound(err) {
-			oktetoLog.Infof("skipping the divert of httproutes: %s", err)
+			oktetoLog.Infof("skipping the divert header of httproutes: %s", err)
 			return nil
 		}
 		return fmt.Errorf("error listing the httproutes of the namespace '%s': %w", d.namespace, err)
@@ -58,16 +58,16 @@ func (d *Driver) divertHTTPRoutes(ctx context.Context) error {
 		if isManagedByDivertController(route) {
 			continue
 		}
-		if err := d.divertHTTPRoute(ctx, gatewayClient, route); err != nil {
-			return fmt.Errorf("error diverting httproute %s/%s: %w", route.Namespace, route.Name, err)
+		if err := d.injectDivertHeaderIntoHTTPRoute(ctx, gatewayClient, route); err != nil {
+			return fmt.Errorf("error setting the divert header of httproute %s/%s: %w", route.Namespace, route.Name, err)
 		}
 	}
 	return nil
 }
 
-// divertHTTPRoute applies the divert header annotation to an HTTPRoute of the developer namespace.
+// injectDivertHeaderIntoHTTPRoute applies the divert header annotation to an HTTPRoute of the developer namespace.
 // It uses a merge patch so the API server applies the annotation over the latest version of the HTTPRoute
-func (d *Driver) divertHTTPRoute(ctx context.Context, gatewayClient gatewayclientset.Interface, route *gatewayv1.HTTPRoute) error {
+func (d *Driver) injectDivertHeaderIntoHTTPRoute(ctx context.Context, gatewayClient gatewayclientset.Interface, route *gatewayv1.HTTPRoute) error {
 	if route.Annotations[model.OktetoDivertHeaderAnnotation] == d.namespace {
 		return nil
 	}
