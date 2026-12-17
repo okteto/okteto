@@ -735,7 +735,7 @@ func Test_deployDivertResources_HostNotSupportedByTheCluster(t *testing.T) {
 	err := d.deployDivertResources(context.Background(), []*k8s.Divert{host})
 
 	require.ErrorIs(t, err, rejected)
-	require.ErrorContains(t, err, "error diverting host staging/frontend: your Okteto instance doesn't support 'deploy.divert.hosts' with HTTPRoutes, upgrade it to a version that supports it")
+	require.ErrorContains(t, err, "error diverting host staging/frontend: your Okteto instance doesn't support 'deploy.divert.hosts' with HTTPRoutes, upgrade it to a version that supports it and make sure the Okteto CRDs of the cluster are up to date")
 }
 
 func Test_isHostDivertNotSupported(t *testing.T) {

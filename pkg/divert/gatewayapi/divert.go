@@ -227,7 +227,7 @@ func (d *Driver) deployDivertResources(ctx context.Context, diverts []*k8s.Diver
 			if err := d.divertManager.CreateOrUpdate(ctx, div); err != nil {
 				oktetoLog.Infof("error creating or updating divert resource '%s/%s': %s", div.Namespace, div.Name, err)
 				if isHostDivertNotSupported(div, err) {
-					return fmt.Errorf("error diverting host %s/%s: your Okteto instance doesn't support 'deploy.divert.hosts' with HTTPRoutes, upgrade it to a version that supports it: %w", div.Spec.SharedNamespace, div.Spec.HTTPRoute, err)
+					return fmt.Errorf("error diverting host %s/%s: your Okteto instance doesn't support 'deploy.divert.hosts' with HTTPRoutes, upgrade it to a version that supports it and make sure the Okteto CRDs of the cluster are up to date: %w", div.Spec.SharedNamespace, div.Spec.HTTPRoute, err)
 				}
 				if div.IsHost() {
 					return fmt.Errorf("error diverting host %s/%s: %w", div.Spec.SharedNamespace, div.Spec.HTTPRoute, err)
