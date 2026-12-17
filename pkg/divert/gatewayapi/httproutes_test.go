@@ -178,7 +178,7 @@ func Test_injectDivertHeaderIntoHTTPRoutes_ContextCancelled(t *testing.T) {
 }
 
 // The patch only sets the annotation, so it doesn't revert what changed in the HTTPRoute since it was listed
-func Test_divertHTTPRoute_KeepsConcurrentChanges(t *testing.T) {
+func Test_injectDivertHeaderIntoHTTPRoute_KeepsConcurrentChanges(t *testing.T) {
 	ctx := context.Background()
 	listed := newHTTPRoute("api", "cindy", nil)
 	current := newHTTPRoute("api", "cindy", map[string]string{"concurrent": "change"})
