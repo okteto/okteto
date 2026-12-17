@@ -104,3 +104,57 @@ func TestInheritDivert_InvalidEnvVar(t *testing.T) {
 	require.ErrorContains(t, err, constants.OktetoInheritedDivertEnvVar)
 	require.Nil(t, opts.Manifest.Deploy.Divert)
 }
+
+func TestSetDivert_NoDivertIgnoresTheManifestSection(t *testing.T) {
+	opts := &Options{
+		NoDivert: true,
+		Manifest: &model.Manifest{Deploy: &model.DeployInfo{Divert: &model.DivertDeploy{
+			Driver:   constants.OktetoDivertGatewayAPIDriver,
+			Services: []model.DivertService{{Name: "api", Namespace: "staging"}},
+		}}},
+	}
+
+	err := setDivert(opts)
+
+	require.NoError(t, err)
+	require.Nil(t, opts.Manifest.Deploy.Divert)
+	require.False(t, opts.inheritedDivert)
+}
+
+func TestSetDivert_NoDivertDoesNotInherit(t *testing.T) {
+	setInheritedDivert(t, &model.DivertDeploy{
+		Driver:   constants.OktetoDivertGatewayAPIDriver,
+		Services: []model.DivertService{{Name: "api", Namespace: "staging"}},
+	})
+	opts := &Options{NoDivert: true, Manifest: &model.Manifest{Deploy: &model.DeployInfo{}}}
+
+	err := setDivert(opts)
+
+	require.NoError(t, err)
+	require.Nil(t, opts.Manifest.Deploy.Divert)
+	require.False(t, opts.inheritedDivert)
+}
+
+func TestSetDivert_NoDivertWithoutDeploySection(t *testing.T) {
+	opts := &Options{NoDivert: true, Manifest: &model.Manifest{}}
+
+	err := setDivert(opts)
+
+	require.NoError(t, err)
+	require.Nil(t, opts.Manifest.Deploy)
+}
+
+func TestSetDivert_InheritsByDefault(t *testing.T) {
+	inherited := &model.DivertDeploy{
+		Driver:   constants.OktetoDivertGatewayAPIDriver,
+		Services: []model.DivertService{{Name: "api", Namespace: "staging"}},
+	}
+	setInheritedDivert(t, inherited)
+	opts := &Options{Manifest: &model.Manifest{Deploy: &model.DeployInfo{}}}
+
+	err := setDivert(opts)
+
+	require.NoError(t, err)
+	require.Equal(t, inherited, opts.Manifest.Deploy.Divert)
+	require.True(t, opts.inheritedDivert)
+}
