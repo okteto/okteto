@@ -14,7 +14,6 @@
 package k8s
 
 import (
-	"github.com/okteto/okteto/pkg/log/io"
 	"github.com/okteto/okteto/pkg/okteto"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -45,15 +44,6 @@ type DivertV1Interface interface {
 type DivertV1Client struct {
 	restClient rest.Interface
 	scheme     *runtime.Scheme
-}
-
-// GetNoopDivertClient returns a new noop client satisfying the interface DivertV1Interface
-func GetNoopDivertClient(ioCtrl *io.Controller) DivertV1Interface {
-	return &NoopV1DivertClient{
-		client: &NoopDivertClient{
-			IOCtrl: ioCtrl,
-		},
-	}
 }
 
 // GetDivertClient returns a new DivertV1Interface client

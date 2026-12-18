@@ -363,6 +363,39 @@ func Test_validateDivert(t *testing.T) {
 			expectedErr: fmt.Errorf("the field 'deploy.divert.services' or the field 'deploy.divert.hosts' is mandatory"),
 		},
 		{
+			name: "gateway-api-ko-with-the-same-service-twice",
+			divert: DivertDeploy{
+				Driver:   constants.OktetoDivertGatewayAPIDriver,
+				Services: []DivertService{{Name: "api", Namespace: "staging"}, {Name: "web", Namespace: "staging"}, {Name: "api", Namespace: "staging"}},
+			},
+			expectedErr: fmt.Errorf("the service 'api' is declared more than once in 'deploy.divert.services': the services to divert must have different names, also when they are in different namespaces"),
+		},
+		{
+			name: "gateway-api-ko-with-the-same-service-name-in-two-namespaces",
+			divert: DivertDeploy{
+				Driver:   constants.OktetoDivertGatewayAPIDriver,
+				Services: []DivertService{{Name: "api", Namespace: "staging"}, {Name: "api", Namespace: "billing"}},
+			},
+			expectedErr: fmt.Errorf("the service 'api' is declared more than once in 'deploy.divert.services': the services to divert must have different names, also when they are in different namespaces"),
+		},
+		{
+			name: "gateway-api-ko-with-the-same-httproute-name-in-two-namespaces",
+			divert: DivertDeploy{
+				Driver: constants.OktetoDivertGatewayAPIDriver,
+				Hosts:  []DivertHost{{HTTPRoute: "web", Namespace: "staging"}, {HTTPRoute: "web", Namespace: "billing"}},
+			},
+			expectedErr: fmt.Errorf("the HTTPRoute 'web' is declared more than once in 'deploy.divert.hosts': the HTTPRoutes to divert must have different names, also when they are in different namespaces"),
+		},
+		{
+			name: "gateway-api-ok-with-a-service-and-an-httproute-with-the-same-name",
+			divert: DivertDeploy{
+				Driver:   constants.OktetoDivertGatewayAPIDriver,
+				Services: []DivertService{{Name: "web", Namespace: "staging"}},
+				Hosts:    []DivertHost{{HTTPRoute: "web", Namespace: "staging"}},
+			},
+			expectedErr: nil,
+		},
+		{
 			name: "gateway-api-ko-with-virtual-services",
 			divert: DivertDeploy{
 				Driver:          constants.OktetoDivertGatewayAPIDriver,

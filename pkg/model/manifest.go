@@ -608,6 +608,10 @@ func (d *DivertDeploy) validateGatewayAPI() error {
 	if len(d.Services) == 0 && len(d.Hosts) == 0 {
 		return fmt.Errorf("the field 'deploy.divert.services' or the field 'deploy.divert.hosts' is mandatory")
 	}
+	// A service of the developer namespace takes the traffic of the shared service with its name, and the divert
+	// resource of each service is named after it. So a name can only be declared once, whatever its namespace is:
+	// two shared services with the same name would be diverted to the same service. The same goes for the hosts
+	services := map[string]bool{}
 	for i := range d.Services {
 		if d.Services[i].Name == "" {
 			return fmt.Errorf("the field 'deploy.divert.services[%d].name' is mandatory", i)
@@ -615,7 +619,12 @@ func (d *DivertDeploy) validateGatewayAPI() error {
 		if d.Services[i].Namespace == "" {
 			return fmt.Errorf("the field 'deploy.divert.services[%d].namespace' is mandatory", i)
 		}
+		if services[d.Services[i].Name] {
+			return fmt.Errorf("the service '%s' is declared more than once in 'deploy.divert.services': the services to divert must have different names, also when they are in different namespaces", d.Services[i].Name)
+		}
+		services[d.Services[i].Name] = true
 	}
+	httpRoutes := map[string]bool{}
 	for i := range d.Hosts {
 		if d.Hosts[i].VirtualService != "" {
 			return fmt.Errorf("the field 'deploy.divert.hosts[%d].virtualService' is not supported with the gateway-api driver", i)
@@ -626,6 +635,10 @@ func (d *DivertDeploy) validateGatewayAPI() error {
 		if d.Hosts[i].Namespace == "" {
 			return fmt.Errorf("the field 'deploy.divert.hosts[%d].namespace' is mandatory", i)
 		}
+		if httpRoutes[d.Hosts[i].HTTPRoute] {
+			return fmt.Errorf("the HTTPRoute '%s' is declared more than once in 'deploy.divert.hosts': the HTTPRoutes to divert must have different names, also when they are in different namespaces", d.Hosts[i].HTTPRoute)
+		}
+		httpRoutes[d.Hosts[i].HTTPRoute] = true
 	}
 	return nil
 }

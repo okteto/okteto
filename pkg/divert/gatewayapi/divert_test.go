@@ -982,3 +982,25 @@ func Test_deleteOrphanDiverts_DeleteError(t *testing.T) {
 	require.ErrorIs(t, err, assert.AnError)
 	dm.AssertExpectations(t)
 }
+
+// An Okteto instance without the divert resources can't divert: the deploy fails instead of reporting a divert that
+// nobody applies
+func Test_Deploy_InstanceWithoutDivertResources(t *testing.T) {
+	d := New(&model.DivertDeploy{
+		Services: []model.DivertService{{Name: "api", Namespace: "staging"}},
+	}, "test", "cindy", nil)
+
+	err := d.Deploy(context.Background())
+
+	require.ErrorIs(t, err, ErrDivertNotSupported)
+}
+
+func Test_Destroy_InstanceWithoutDivertResources(t *testing.T) {
+	d := New(&model.DivertDeploy{
+		Services: []model.DivertService{{Name: "api", Namespace: "staging"}},
+	}, "test", "cindy", nil)
+
+	err := d.Destroy(context.Background())
+
+	require.NoError(t, err)
+}

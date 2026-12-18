@@ -2253,3 +2253,87 @@ func TestRunMainDeployFailureEndsTheOutputRightAfterTheCommands(t *testing.T) {
 	require.Contains(t, lines[len(lines)-2], `"stage":"done","message":"EOF"`)
 	require.Contains(t, lines[len(lines)-1], `"level":"error","stage":"done","message":"main exploded"`)
 }
+
+// newInheritedDivertCommand returns a deploy command that reads the given manifest, and counts in divertStages the
+// times it runs the Divert stage
+func newInheritedDivertCommand(manifest *model.Manifest, fakeDeployer *fakeDeployer, divertStages *int) *Command {
+	fakeK8sClientProvider := test.NewFakeK8sProvider()
+	okteto.CurrentStore = &okteto.ContextStore{
+		Contexts: map[string]*okteto.Context{
+			"test": {
+				Namespace: "test",
+				Cfg:       &api.Config{},
+			},
+		},
+		CurrentContext: "test",
+	}
+	fakeDeployer.On("Get", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(fakeDeployer, nil)
+	fakeDeployer.On("Deploy", mock.Anything, mock.Anything).Return(nil)
+
+	return &Command{
+		AnalyticsTracker:  &fakeTracker{},
+		GetManifest:       func(_ string, _ afero.Fs) (*model.Manifest, error) { return manifest, nil },
+		K8sClientProvider: fakeK8sClientProvider,
+		EndpointGetter:    getFakeEndpoint,
+		Fs:                afero.NewMemMapFs(),
+		CfgMapHandler:     newDefaultConfigMapHandler(fakeK8sClientProvider, nil),
+		GetDeployer:       fakeDeployer.Get,
+		Builder:           &fakeV2Builder{},
+		IoCtrl:            io.NewIOController(),
+		DivertDeployerGetter: func(_ *model.DivertDeploy, _, _ string, _ kubernetes.Interface, _ *io.Controller) (DivertDeployer, error) {
+			*divertStages++
+			divert := &fakeDivert{}
+			divert.On("Deploy", mock.Anything).Return(nil)
+			return divert, nil
+		},
+	}
+}
+
+// The deploy that runs this one in its commands already deployed the divert that this one inherits
+func TestDeployWithInheritedDivertSkipsTheDivertStage(t *testing.T) {
+	inherited := &model.DivertDeploy{
+		Driver:   constants.OktetoDivertGatewayAPIDriver,
+		Services: []model.DivertService{{Name: "api", Namespace: "staging"}},
+	}
+	setInheritedDivert(t, inherited)
+	manifest := &model.Manifest{Deploy: &model.DeployInfo{Commands: []model.DeployCommand{{Name: "deploy", Command: "deploy"}}}}
+	fakeDeployer := &fakeDeployer{}
+	divertStages := 0
+	c := newInheritedDivertCommand(manifest, fakeDeployer, &divertStages)
+	opts := &Options{Name: "movies", Namespace: "test", Variables: []string{}}
+
+	err := c.Run(context.Background(), opts)
+
+	require.NoError(t, err)
+	require.Zero(t, divertStages)
+	// Its resources are still deployed with the inherited divert
+	require.Equal(t, inherited, opts.Manifest.Deploy.Divert)
+	fakeDeployer.AssertCalled(t, "Deploy", mock.Anything, opts)
+}
+
+// Without --no-divert in the command, a manifest with its own divert configuration deploys it, also when it is
+// deployed by the commands of another deploy
+func TestDeployWithItsOwnDivertRunsTheDivertStageInsideAnotherDeploy(t *testing.T) {
+	setInheritedDivert(t, &model.DivertDeploy{
+		Driver:   constants.OktetoDivertGatewayAPIDriver,
+		Services: []model.DivertService{{Name: "other", Namespace: "staging"}},
+	})
+	own := &model.DivertDeploy{
+		Driver:   constants.OktetoDivertGatewayAPIDriver,
+		Services: []model.DivertService{{Name: "api", Namespace: "staging"}},
+	}
+	manifest := &model.Manifest{Deploy: &model.DeployInfo{
+		Commands: []model.DeployCommand{{Name: "deploy", Command: "deploy"}},
+		Divert:   own,
+	}}
+	fakeDeployer := &fakeDeployer{}
+	divertStages := 0
+	c := newInheritedDivertCommand(manifest, fakeDeployer, &divertStages)
+	opts := &Options{Name: "movies", Namespace: "test", Variables: []string{}}
+
+	err := c.Run(context.Background(), opts)
+
+	require.NoError(t, err)
+	require.Equal(t, 1, divertStages)
+	require.Equal(t, own, opts.Manifest.Deploy.Divert)
+}

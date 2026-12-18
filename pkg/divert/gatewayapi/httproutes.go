@@ -24,9 +24,10 @@ const divertRouteLabel = "divert.okteto.com/route"
 
 // UpdateHTTPRoute sets the divert header annotation of an HTTPRoute deployed by the manifest with the divert section,
 // so the requests to its hosts carry the divert key of the developer namespace. The HTTPRoutes managed by the divert
-// controller are skipped: it is the one that decides the headers they set.
+// controller are skipped: it is the one that decides the headers they set. So are all of them when the manifest is
+// deployed in the shared namespace itself: nothing is diverted from it, so there is no divert key to carry.
 func (d *Driver) UpdateHTTPRoute(route metav1.Object) {
-	if isManagedByDivertController(route) {
+	if isManagedByDivertController(route) || !d.divert.IsDivertedFrom(d.namespace) {
 		return
 	}
 

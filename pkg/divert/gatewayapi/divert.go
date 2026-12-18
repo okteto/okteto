@@ -15,6 +15,7 @@ package gatewayapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -44,6 +45,9 @@ const (
 	hostDivertInfix = "httproute"
 )
 
+// ErrDivertNotSupported is the error of a deploy with divert in an Okteto instance without the divert resources
+var ErrDivertNotSupported = errors.New("your Okteto instance doesn't support Divert with the gateway-api driver: upgrade it to a version that supports it and make sure Divert is enabled")
+
 // DivertManager interface defines the methods for managing divert resources
 type DivertManager interface {
 	CreateOrUpdate(ctx context.Context, d *k8s.Divert) error
@@ -61,6 +65,8 @@ type Driver struct {
 	readyInterval time.Duration
 }
 
+// New returns the gateway-api divert driver. divertManager is nil when the Okteto instance doesn't have the divert
+// resources: Deploy then fails with ErrDivertNotSupported
 func New(divert *model.DivertDeploy, name, namespace string, divertManager DivertManager) *Driver {
 	return &Driver{
 		name:          name,
@@ -73,6 +79,10 @@ func New(divert *model.DivertDeploy, name, namespace string, divertManager Diver
 }
 
 func (d *Driver) Deploy(ctx context.Context) error {
+	if d.divertManager == nil {
+		return ErrDivertNotSupported
+	}
+
 	oktetoLog.Spinner(fmt.Sprintf("Diverting to namespace %s...", d.namespace))
 	oktetoLog.StartSpinner()
 	defer oktetoLog.StopSpinner()

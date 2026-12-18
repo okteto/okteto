@@ -43,7 +43,7 @@ type Driver interface {
 	UpdateHTTPRoute(route metav1.Object)
 }
 
-func New(divert *model.DivertDeploy, name, namespace string, c kubernetes.Interface, ioCtrl *io.Controller) (Driver, error) {
+func New(divert *model.DivertDeploy, name, namespace string, c kubernetes.Interface, _ *io.Controller) (Driver, error) {
 	if !okteto.IsOkteto() {
 		return nil, oktetoErrors.ErrDivertNotSupported
 	}
@@ -56,19 +56,17 @@ func New(divert *model.DivertDeploy, name, namespace string, c kubernetes.Interf
 			oktetoLog.Infof("divert driver '%s' received, using the '%s' driver", constants.OktetoDivertLegacyNginxDriver, constants.OktetoDivertGatewayAPIDriver)
 		}
 
-		var err error
-		divertClient := k8s.GetNoopDivertClient(ioCtrl)
-
-		// If divert CRDs are not enabled, we use the noop divert client
-		if okteto.GetContext().DivertCRDSEnabled {
-			divertClient, err = k8s.GetDivertClient()
-			if err != nil {
-				return nil, fmt.Errorf("error creating divert client: %w", err)
-			}
+		// Without the divert resources in the Okteto instance there is nothing that can divert: the driver has no
+		// manager, and its Deploy fails. The rest of the driver doesn't need them
+		if !okteto.GetContext().DivertCRDSEnabled {
+			return gatewayapi.New(divert, name, namespace, nil), nil
 		}
 
-		manager := NewManager(divertClient)
-		return gatewayapi.New(divert, name, namespace, manager), nil
+		divertClient, err := k8s.GetDivertClient()
+		if err != nil {
+			return nil, fmt.Errorf("error creating divert client: %w", err)
+		}
+		return gatewayapi.New(divert, name, namespace, NewManager(divertClient)), nil
 	case constants.OktetoDivertIstioDriver:
 		ic, err := virtualservices.GetIstioClient()
 		if err != nil {

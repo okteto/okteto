@@ -16,6 +16,7 @@ package gatewayapi
 import (
 	"testing"
 
+	"github.com/okteto/okteto/pkg/constants"
 	"github.com/okteto/okteto/pkg/model"
 	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -79,6 +80,33 @@ func Test_UpdateHTTPRoute(t *testing.T) {
 			require.Equal(t, tt.expected, tt.route.Annotations)
 		})
 	}
+}
+
+// A manifest deployed in the shared namespace itself diverts nothing, so its HTTPRoutes carry no divert key
+func Test_UpdateHTTPRoute_SharedNamespace(t *testing.T) {
+	route := &gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{"custom": "value"}}}
+	d := New(&model.DivertDeploy{
+		Driver:   constants.OktetoDivertGatewayAPIDriver,
+		Services: []model.DivertService{{Name: "api", Namespace: "staging"}},
+		Hosts:    []model.DivertHost{{HTTPRoute: "web", Namespace: "staging"}},
+	}, "test", "staging", nil)
+
+	d.UpdateHTTPRoute(route)
+
+	require.Equal(t, map[string]string{"custom": "value"}, route.Annotations)
+}
+
+// A shared namespace that diverts from another one is also a developer namespace of that one
+func Test_UpdateHTTPRoute_SharedNamespaceThatDivertsFromAnotherOne(t *testing.T) {
+	route := &gatewayv1.HTTPRoute{}
+	d := New(&model.DivertDeploy{
+		Driver:   constants.OktetoDivertGatewayAPIDriver,
+		Services: []model.DivertService{{Name: "api", Namespace: "staging"}, {Name: "billing", Namespace: "payments"}},
+	}, "test", "staging", nil)
+
+	d.UpdateHTTPRoute(route)
+
+	require.Equal(t, map[string]string{model.OktetoDivertHeaderAnnotation: "staging"}, route.Annotations)
 }
 
 func Test_UpdateHTTPRoute_Unstructured(t *testing.T) {
