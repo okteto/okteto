@@ -133,7 +133,7 @@ func TestNewDockerfileTranslator(t *testing.T) {
 			repoURL:                 "https://github.com/test/repo",
 			dockerfilePath:          "Dockerfile",
 			target:                  "prod",
-			expectedTranslatorCount: 2,
+			expectedTranslatorCount: 1,
 		},
 		{
 			name: "successful creation with custom global namespace",
@@ -145,16 +145,17 @@ func TestNewDockerfileTranslator(t *testing.T) {
 			repoURL:                 "https://github.com/test/repo",
 			dockerfilePath:          "Dockerfile",
 			target:                  "dev",
-			expectedTranslatorCount: 2,
+			expectedTranslatorCount: 1,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			dt, err := newDockerfileTranslator(tt.okCtx, tt.repoURL, tt.dockerfilePath, tt.target)
+			dt, err := newDockerfileTranslator(tt.okCtx, tt.repoURL, tt.dockerfilePath, tt.target, nil)
 
 			require.NoError(t, err)
 			require.NotNil(t, dt)
+			require.Len(t, dt.fileTranslators, 1)
 			require.Len(t, dt.translators, tt.expectedTranslatorCount)
 			require.NotEmpty(t, dt.tmpFolder)
 		})
@@ -452,7 +453,7 @@ func TestGenerateProjectHash(t *testing.T) {
 }
 
 func TestCacheMountTranslator_Translate(t *testing.T) {
-	cmt := newCacheMountTranslator("https://github.com/test/repo", "Dockerfile", "prod")
+	cmt := newCacheMountTranslator("https://github.com/test/repo", "Dockerfile", "prod", nil)
 	// Override projectHash for predictable test results
 	cmt.hash = func(repositoryURL, manifestName, path, target string) string {
 		return fmt.Sprintf("%s-%s-%s-%s", repositoryURL, manifestName, path, target)
@@ -479,9 +480,9 @@ func TestCacheMountTranslator_Translate(t *testing.T) {
 			expected: "RUN --mount=id=https://github.com/test/repo-Dockerfile-prod-/var/cache/apt,type=cache,target=/var/cache/apt,sharing=locked apt-get update",
 		},
 		{
-			name:     "handles cache mount with quoted target",
+			name:     "quoted target is hashed without its quotes",
 			input:    `RUN --mount=type=cache,target="/go/pkg/mod" go mod download`,
-			expected: `RUN --mount=id=https://github.com/test/repo-Dockerfile-prod-"/go/pkg/mod",type=cache,target="/go/pkg/mod" go mod download`,
+			expected: `RUN --mount=id=https://github.com/test/repo-Dockerfile-prod-/go/pkg/mod,type=cache,target="/go/pkg/mod" go mod download`,
 		},
 		{
 			name:     "leaves non-RUN command unchanged",
@@ -537,10 +538,242 @@ func TestCacheMountTranslator_Translate(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := cmt.translate(tt.input)
-			assert.Equal(t, tt.expected, result)
+			result := cmt.translate([]byte("FROM alpine\n" + tt.input))
+			assert.Equal(t, "FROM alpine\n"+tt.expected, string(result))
 		})
 	}
+}
+
+func TestCacheMountTranslator_TranslateDockerfile(t *testing.T) {
+	tests := []struct {
+		name       string
+		dockerfile string
+		expected   string
+		buildArgs  []string
+	}{
+		{
+			name: "mount on a continuation line",
+			dockerfile: `FROM golang:1.22
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    --mount=type=cache,target=/go/pkg/mod \
+    go build -o /app/server .`,
+			expected: `FROM golang:1.22
+RUN --mount=id=</root/.cache/go-build>,type=cache,target=/root/.cache/go-build \
+    --mount=id=</go/pkg/mod>,type=cache,target=/go/pkg/mod \
+    go build -o /app/server .`,
+		},
+		{
+			name:       "lower-case and indented run",
+			dockerfile: "FROM alpine\n  run --mount=type=cache,target=/var/cache/apk apk add git\n",
+			expected:   "FROM alpine\n  run --mount=id=</var/cache/apk>,type=cache,target=/var/cache/apk apk add git\n",
+		},
+		{
+			name:       "upper-case mount type",
+			dockerfile: "FROM alpine\nRUN --mount=type=CACHE,target=/x true\n",
+			expected:   "FROM alpine\nRUN --mount=id=</x>,type=CACHE,target=/x true\n",
+		},
+		{
+			name:       "dst and destination",
+			dockerfile: "FROM alpine\nRUN --mount=type=cache,dst=/a --mount=type=cache,destination=/b true\n",
+			expected:   "FROM alpine\nRUN --mount=id=</a>,type=cache,dst=/a --mount=id=</b>,type=cache,destination=/b true\n",
+		},
+		{
+			name:       "onbuild run keeps its target as written",
+			dockerfile: "FROM node:20\nWORKDIR /app\nONBUILD RUN --mount=type=cache,target=node_modules npm ci\n",
+			expected:   "FROM node:20\nWORKDIR /app\nONBUILD RUN --mount=id=<node_modules>,type=cache,target=node_modules npm ci\n",
+		},
+		{
+			name:       "relative target under absolute and relative workdirs",
+			dockerfile: "FROM node:20\nWORKDIR /app\nWORKDIR src\nRUN --mount=type=cache,target=./node_modules npm ci\n",
+			expected:   "FROM node:20\nWORKDIR /app\nWORKDIR src\nRUN --mount=id=</app/src/node_modules>,type=cache,target=./node_modules npm ci\n",
+		},
+		{
+			name:       "relative target without workdir on an image keeps its text",
+			dockerfile: "FROM golang\nRUN --mount=type=cache,target=pkg/mod go mod download\n",
+			expected:   "FROM golang\nRUN --mount=id=<pkg/mod>,type=cache,target=pkg/mod go mod download\n",
+		},
+		{
+			name:       "relative target on scratch",
+			dockerfile: "FROM scratch\nRUN --mount=type=cache,target=cache true\n",
+			expected:   "FROM scratch\nRUN --mount=id=</cache>,type=cache,target=cache true\n",
+		},
+		{
+			name: "stage inherits workdir and env from its base stage",
+			dockerfile: `FROM node:20 AS Base
+WORKDIR /app
+ENV CACHE_DIR=/cache
+FROM base
+RUN --mount=type=cache,target=node_modules --mount=type=cache,target=$CACHE_DIR npm ci`,
+			expected: `FROM node:20 AS Base
+WORKDIR /app
+ENV CACHE_DIR=/cache
+FROM base
+RUN --mount=id=</app/node_modules>,type=cache,target=node_modules --mount=id=</cache>,type=cache,target=$CACHE_DIR npm ci`,
+		},
+		{
+			name:       "arg default",
+			dockerfile: "FROM alpine\nARG CACHE=/default\nRUN --mount=type=cache,target=$CACHE true\n",
+			expected:   "FROM alpine\nARG CACHE=/default\nRUN --mount=id=</default>,type=cache,target=$CACHE true\n",
+		},
+		{
+			name:       "build arg overrides the arg default",
+			dockerfile: "FROM alpine\nARG CACHE=/default\nRUN --mount=type=cache,target=$CACHE true\n",
+			buildArgs:  []string{"CACHE=/from-build-arg", "OTHER=x"},
+			expected:   "FROM alpine\nARG CACHE=/default\nRUN --mount=id=</from-build-arg>,type=cache,target=$CACHE true\n",
+		},
+		{
+			name:       "global arg declared again in the stage",
+			dockerfile: "ARG CACHE=/global\nFROM alpine\nARG CACHE\nRUN --mount=type=cache,target=${CACHE}/x true\n",
+			expected:   "ARG CACHE=/global\nFROM alpine\nARG CACHE\nRUN --mount=id=</global/x>,type=cache,target=${CACHE}/x true\n",
+		},
+		{
+			name:       "global arg not declared in the stage keeps its text",
+			dockerfile: "ARG CACHE=/global\nFROM alpine\nRUN --mount=type=cache,target=${CACHE}/x true\n",
+			expected:   "ARG CACHE=/global\nFROM alpine\nRUN --mount=id=<${CACHE}/x>,type=cache,target=${CACHE}/x true\n",
+		},
+		{
+			name:       "variable from the base image keeps its text and is not joined to the workdir",
+			dockerfile: "FROM golang\nWORKDIR /src\nRUN --mount=type=cache,target=$GOPATH/pkg/mod go mod download\n",
+			expected:   "FROM golang\nWORKDIR /src\nRUN --mount=id=<$GOPATH/pkg/mod>,type=cache,target=$GOPATH/pkg/mod go mod download\n",
+		},
+		{
+			name:       "env built from an unknown variable keeps its text",
+			dockerfile: "FROM alpine\nENV CACHE=/known\nENV CACHE=$HOME/.cache\nRUN --mount=type=cache,target=$CACHE true\n",
+			expected:   "FROM alpine\nENV CACHE=/known\nENV CACHE=$HOME/.cache\nRUN --mount=id=<$CACHE>,type=cache,target=$CACHE true\n",
+		},
+		{
+			name:       "env values use the variables from before the instruction",
+			dockerfile: "FROM alpine\nENV A=/a\nENV A=/b B=$A\nRUN --mount=type=cache,target=$B true\n",
+			expected:   "FROM alpine\nENV A=/a\nENV A=/b B=$A\nRUN --mount=id=</a>,type=cache,target=$B true\n",
+		},
+		{
+			name:       "workdir with an unknown variable leaves relative targets as written",
+			dockerfile: "FROM node:20\nWORKDIR /app\nWORKDIR $HOME/app\nRUN --mount=type=cache,target=node_modules npm ci\n",
+			expected:   "FROM node:20\nWORKDIR /app\nWORKDIR $HOME/app\nRUN --mount=id=<node_modules>,type=cache,target=node_modules npm ci\n",
+		},
+		{
+			name: "heredoc body is not touched",
+			dockerfile: `FROM alpine
+RUN --mount=type=cache,target=/x <<EOF
+docker run --mount=type=cache,target=/y alpine
+EOF`,
+			expected: `FROM alpine
+RUN --mount=id=</x>,type=cache,target=/x <<EOF
+docker run --mount=type=cache,target=/y alpine
+EOF`,
+		},
+		{
+			name: "comment line inside the instruction is skipped",
+			dockerfile: `FROM alpine
+RUN \
+    # --mount=type=cache,target=/old
+    --mount=type=cache,target=/x \
+    true`,
+			expected: `FROM alpine
+RUN \
+    # --mount=type=cache,target=/old
+    --mount=id=</x>,type=cache,target=/x \
+    true`,
+		},
+		{
+			name:       "mount in the command is not a flag",
+			dockerfile: "FROM alpine\nRUN --mount=type=cache,target=/x docker run --mount=type=cache,target=/y alpine\n",
+			expected:   "FROM alpine\nRUN --mount=id=</x>,type=cache,target=/x docker run --mount=type=cache,target=/y alpine\n",
+		},
+		{
+			name:       "other mounts before the cache mount",
+			dockerfile: "FROM alpine\nRUN --mount=type=secret,id=s --mount=type=bind,target=/src --mount=type=cache,target=/x true\n",
+			expected:   "FROM alpine\nRUN --mount=type=secret,id=s --mount=type=bind,target=/src --mount=id=</x>,type=cache,target=/x true\n",
+		},
+		{
+			name: "explicit id on a continuation line",
+			dockerfile: `FROM alpine
+RUN --mount=type=cache,target=/a \
+    --mount=type=cache,id=mine,target=/b true`,
+			expected: `FROM alpine
+RUN --mount=id=</a>,type=cache,target=/a \
+    --mount=type=cache,id=mine,target=/b true`,
+		},
+		{
+			name:       "backtick escape",
+			dockerfile: "# escape=`\nFROM alpine\nRUN --mount=type=cache,target=/a `\n    --mount=type=cache,target=/b true\n",
+			expected:   "# escape=`\nFROM alpine\nRUN --mount=id=</a>,type=cache,target=/a `\n    --mount=id=</b>,type=cache,target=/b true\n",
+		},
+		{
+			name:       "line endings and the rest of the file stay as written",
+			dockerfile: "# build\r\nFROM alpine\r\n\r\nRUN --mount=type=cache,target=/x true",
+			expected:   "# build\r\nFROM alpine\r\n\r\nRUN --mount=id=</x>,type=cache,target=/x true",
+		},
+		{
+			name:       "dockerfile that doesn't parse is not changed",
+			dockerfile: "FROM alpine\nRUN --mount=type=cache,target=/x <<EOF\necho unterminated\n",
+			expected:   "FROM alpine\nRUN --mount=type=cache,target=/x <<EOF\necho unterminated\n",
+		},
+		{
+			name:       "options the CLI can't resolve don't cost the mounts their ids",
+			dockerfile: "FROM alpine\nARG UID\nRUN --mount=type=cache,uid=${UID:-1000},target=/a --mount=type=cache,gid=$APP_GID,target=/b true\n",
+			expected:   "FROM alpine\nARG UID\nRUN --mount=id=</a>,type=cache,uid=${UID:-1000},target=/a --mount=id=</b>,type=cache,gid=$APP_GID,target=/b true\n",
+		},
+		{
+			name:       "mount that doesn't parse keeps its text",
+			dockerfile: "FROM alpine\nRUN --mount=type=cache,target=/a\\\"b true\nRUN --mount=type=cache,target=/c true\n",
+			expected:   "FROM alpine\nRUN --mount=type=cache,target=/a\\\"b true\nRUN --mount=id=</c>,type=cache,target=/c true\n",
+		},
+		{
+			name:       "check comment before an instruction",
+			dockerfile: "FROM node:20\n# check=skip=SecretsUsedInArgOrEnv\nARG NPM_TOKEN\nRUN --mount=type=cache,target=/root/.npm npm ci\n",
+			expected:   "FROM node:20\n# check=skip=SecretsUsedInArgOrEnv\nARG NPM_TOKEN\nRUN --mount=id=</root/.npm>,type=cache,target=/root/.npm npm ci\n",
+		},
+		{
+			name:       "check comment after a header comment",
+			dockerfile: "# Copyright\n# check=skip=all\nFROM alpine\nRUN --mount=type=cache,target=/x true\n",
+			expected:   "# Copyright\n# check=skip=all\nFROM alpine\nRUN --mount=id=</x>,type=cache,target=/x true\n",
+		},
+		{
+			name:       "stage the CLI can't read",
+			dockerfile: "FROM alpine AS base\nWORKDIR /base\nFROM --reset=workdir alpine\nWORKDIR app\nRUN --mount=type=cache,target=/root/.cache --mount=type=cache,target=cache true\n",
+			expected:   "FROM alpine AS base\nWORKDIR /base\nFROM --reset=workdir alpine\nWORKDIR app\nRUN --mount=id=</root/.cache>,type=cache,target=/root/.cache --mount=id=<cache>,type=cache,target=cache true\n",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cmt := newCacheMountTranslator("https://github.com/test/repo", "Dockerfile", "prod", tt.buildArgs)
+			cmt.hash = func(_, _, _, cacheTarget string) string {
+				return "<" + cacheTarget + ">"
+			}
+
+			result := cmt.translate([]byte(tt.dockerfile))
+
+			assert.Equal(t, tt.expected, string(result))
+		})
+	}
+}
+
+func TestDockerfileTranslator_TranslateCacheMountsAndRegistry(t *testing.T) {
+	opener := &mockOpener{files: map[string]*mockFile{}}
+	opener.files["input.dockerfile"] = newMockFile(fmt.Sprintf("FROM %s/base:1\nRUN --mount=type=cache,target=/a \\\n    --mount=type=cache,target=/b true", constants.DevRegistry))
+	cmt := newCacheMountTranslator("https://github.com/test/repo", "Dockerfile", "prod", nil)
+	cmt.hash = func(_, _, _, cacheTarget string) string {
+		return "<" + cacheTarget + ">"
+	}
+	dt := &DockerfileTranslator{
+		opener:          opener,
+		tmpFileCreator:  &mockTmpFileCreator{fileName: "temp.dockerfile"},
+		tmpFolder:       "/tmp",
+		fileTranslators: []fileTranslator{cmt},
+		translators: []translator{registryTranslator{
+			replacer:        registry.NewRegistryReplacer(&mockReplacerConfig{registryURL: "registry.example.com"}),
+			userNs:          "test-ns",
+			globalNamespace: "okteto",
+		}},
+	}
+
+	err := dt.translate("input.dockerfile")
+
+	require.NoError(t, err)
+	expected := "FROM registry.example.com/test-ns/base:1\nRUN --mount=id=</a>,type=cache,target=/a \\\n    --mount=id=</b>,type=cache,target=/b true\n"
+	assert.Equal(t, expected, opener.files["temp.dockerfile"].content)
 }
 
 func TestOsTmpFileCreator_Create(t *testing.T) {
@@ -711,7 +944,7 @@ FROM alpine:latest`,
 			require.NotEmpty(t, string(inputContent))
 			t.Logf("Input Dockerfile content: %q", string(inputContent))
 
-			dt, err := newDockerfileTranslator(tt.okCtx, tt.repoURL, dockerfilePath, tt.target)
+			dt, err := newDockerfileTranslator(tt.okCtx, tt.repoURL, dockerfilePath, tt.target, nil)
 			require.NoError(t, err)
 
 			err = dt.translate(dockerfilePath)

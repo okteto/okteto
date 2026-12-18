@@ -210,7 +210,7 @@ func (ob *OktetoBuilder) buildWithOkteto(ctx context.Context, buildOptions *type
 	if buildOptions.File != "" {
 		// Preserve the original user-facing path before translation
 		buildOptions.OriginalDockerfile = buildOptions.File
-		buildOptions.File, err = GetDockerfile(buildOptions.File, ob.OktetoContext, repoURL, buildOptions.File, buildOptions.Target)
+		buildOptions.File, err = GetDockerfile(buildOptions.File, ob.OktetoContext, repoURL, buildOptions.File, buildOptions.Target, buildOptions.BuildArgs)
 		if err != nil {
 			return err
 		}
