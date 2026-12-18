@@ -176,22 +176,32 @@ type ServiceRaw struct {
 // stackEnvironment decodes values already expanded by ExpandStackEnvs.
 // The shared env.Environment decoder also expands values, which would consume
 // escaped dollars and interpolate variable contents a second time.
+// Entries without a value ("FOO" or "FOO:") inherit it from the host and are
+// dropped when the host doesn't set it. Explicit empty values are kept.
 type stackEnvironment []env.Var
 
 func (e *stackEnvironment) UnmarshalYAML(unmarshal func(interface{}) error) error {
-	values := make(map[string]string)
+	raw := make(map[string]*string)
 	var list []string
 	if err := unmarshal(&list); err == nil {
 		for _, entry := range list {
-			parts := strings.SplitN(entry, "=", 2)
-			value := os.Getenv(parts[0])
-			if len(parts) == 2 {
-				value = parts[1]
+			name, value, found := strings.Cut(entry, "=")
+			if found {
+				raw[name] = &value
+			} else {
+				raw[name] = nil
 			}
-			values[parts[0]] = value
 		}
-	} else if err := unmarshal(&values); err != nil {
+	} else if err := unmarshal(&raw); err != nil {
 		return err
+	}
+	values := make(map[string]string, len(raw))
+	for name, value := range raw {
+		if value != nil {
+			values[name] = *value
+		} else if hostValue := os.Getenv(name); hostValue != "" {
+			values[name] = hostValue
+		}
 	}
 	result := make(stackEnvironment, 0, len(values))
 	for name, value := range values {
@@ -548,15 +558,7 @@ func (serviceRaw *ServiceRaw) toService(svcName string, stack *Stack, topLevelSe
 		svc.optionalEnvFiles = serviceRaw.EnvFilesSneakCase.optional
 	}
 
-	svc.Environment = env.Environment{}
-	for _, env := range serviceRaw.Environment {
-		if env.Value == "" {
-			env.Value = os.Getenv(env.Name)
-		}
-		if env.Value != "" {
-			svc.Environment = append(svc.Environment, env)
-		}
-	}
+	svc.Environment = append(env.Environment{}, serviceRaw.Environment...)
 
 	svc.DependsOn = make(DependsOn)
 	for name, condition := range serviceRaw.DependsOn {

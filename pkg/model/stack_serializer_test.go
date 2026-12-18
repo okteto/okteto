@@ -2156,6 +2156,31 @@ func Test_Environment(t *testing.T) {
 			environment: env.Environment{env.Var{Name: "OKTETO_ENVTEST", Value: "myvalue"}},
 		},
 		{
+			name:        "explicit empty list env overrides host envar",
+			manifest:    []byte("services:\n  app:\n    environment:\n      - OKTETO_ENVTEST=\n    image: okteto/vote:1"),
+			environment: env.Environment{env.Var{Name: "OKTETO_ENVTEST", Value: ""}},
+		},
+		{
+			name:        "explicit empty map env overrides host envar",
+			manifest:    []byte("services:\n  app:\n    environment:\n      OKTETO_ENVTEST: \"\"\n    image: okteto/vote:1"),
+			environment: env.Environment{env.Var{Name: "OKTETO_ENVTEST", Value: ""}},
+		},
+		{
+			name:        "explicit empty list env not in host",
+			manifest:    []byte("services:\n  app:\n    environment:\n      - testEnv=\n    image: okteto/vote:1"),
+			environment: env.Environment{env.Var{Name: "testEnv", Value: ""}},
+		},
+		{
+			name:        "explicit empty map env not in host",
+			manifest:    []byte("services:\n  app:\n    environment:\n      testEnv: \"\"\n    image: okteto/vote:1"),
+			environment: env.Environment{env.Var{Name: "testEnv", Value: ""}},
+		},
+		{
+			name:        "unset variable interpolated in map env",
+			manifest:    []byte("services:\n  app:\n    environment:\n      testEnv: ${OKTETO_UNSET_ENVTEST}\n    image: okteto/vote:1"),
+			environment: env.Environment{env.Var{Name: "testEnv", Value: ""}},
+		},
+		{
 			name:        "noenvs",
 			manifest:    []byte("services:\n  app:\n    image: okteto/vote:1"),
 			environment: env.Environment{},
