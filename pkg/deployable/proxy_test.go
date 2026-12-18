@@ -14,13 +14,21 @@
 package deployable
 
 import (
+	"encoding/json"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
 
+	"github.com/okteto/okteto/pkg/divert"
+	"github.com/okteto/okteto/pkg/divert/istio"
+	"github.com/okteto/okteto/pkg/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 	appsv1 "k8s.io/api/apps/v1"
 	apiv1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -373,6 +381,126 @@ func TestProxyHandlerKeepsUserAgent(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "kubectl/v1.34.0 (darwin/arm64) kubernetes/abcdef", receivedUserAgent)
+}
+
+// virtualServiceUpstream is the cluster that a proxy handler forwards to: it keeps the last request it received
+type virtualServiceUpstream struct {
+	server        *httptest.Server
+	body          string
+	contentLength int64
+}
+
+// newVirtualServiceUpstream returns a cluster, and the request handler of a proxy with the given divert driver that
+// forwards to it
+func newVirtualServiceUpstream(t *testing.T, driver divert.Driver) (*virtualServiceUpstream, http.Handler) {
+	t.Helper()
+
+	upstream := &virtualServiceUpstream{}
+	upstream.server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		upstream.body = string(body)
+		upstream.contentLength = r.ContentLength
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(upstream.server.Close)
+
+	ph := &proxyHandler{translator: newTranslator("test", driver)}
+	handler, err := ph.getProxyHandler("session-token", &rest.Config{
+		Host:            upstream.server.URL,
+		TLSClientConfig: rest.TLSClientConfig{Insecure: true},
+	})
+	require.NoError(t, err)
+	return upstream, handler
+}
+
+// newVirtualServiceRequest returns a request of a client of the proxy to a virtual service
+func newVirtualServiceRequest(method, path, contentType, body string) *http.Request {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer session-token")
+	req.Header.Set("Content-Type", contentType)
+	req.Header.Set("Content-Length", strconv.Itoa(len(body)))
+	return req
+}
+
+const (
+	virtualServicesTestPath = "/apis/networking.istio.io/v1/namespaces/cindy/virtualservices"
+	// A route with a field that the typed virtual service of the CLI may not know
+	virtualServiceTestRoutes = `[{"name":"api","mirrors":[{"destination":{"host":"shadow"}}],"route":[{"destination":{"host":"api"}}]}]`
+	// The same route with the divert header of the namespace "cindy"
+	virtualServiceTestDivertedRoutes = `[{"name":"api","headers":{"request":{"add":{"baggage":"okteto-divert=cindy"}}},"mirrors":[{"destination":{"host":"shadow"}}],"route":[{"destination":{"host":"api"}}]}]`
+)
+
+// A client-side apply updates a virtual service with a merge patch: the cluster gets it with the divert header
+func TestProxyHandlerDivertsVirtualServiceMergePatch(t *testing.T) {
+	driver := istio.New(&model.DivertDeploy{}, "test", "cindy", nil, nil)
+	upstream, handler := newVirtualServiceUpstream(t, driver)
+	patch := `{"metadata":{"annotations":{"team":"api"}},"spec":{"gateways":null,"http":` + virtualServiceTestRoutes + `}}`
+	req := newVirtualServiceRequest(http.MethodPatch, virtualServicesTestPath+"/api", "application/merge-patch+json", patch)
+	rec := httptest.NewRecorder()
+
+	handler.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.JSONEq(t, `{"metadata":{"annotations":{"team":"api"}},"spec":{"gateways":null,"http":`+virtualServiceTestDivertedRoutes+`}}`, upstream.body)
+	require.Greater(t, len(upstream.body), len(patch))
+	require.Equal(t, int64(len(upstream.body)), upstream.contentLength)
+}
+
+func TestProxyHandlerKeepsVirtualServiceMergePatchWithoutDivert(t *testing.T) {
+	upstream, handler := newVirtualServiceUpstream(t, nil)
+	patch := `{"spec":{"http":` + virtualServiceTestRoutes + `}}`
+	req := newVirtualServiceRequest(http.MethodPatch, virtualServicesTestPath+"/api", "application/merge-patch+json", patch)
+	rec := httptest.NewRecorder()
+
+	handler.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Equal(t, patch, upstream.body)
+	require.Equal(t, int64(len(patch)), upstream.contentLength)
+}
+
+// Helm 3 creates a virtual service with a POST, and Helm 4 with a server-side apply: both get the divert header
+func TestProxyHandlerDivertsCreatedVirtualService(t *testing.T) {
+	virtualService := `{"apiVersion":"networking.istio.io/v1","kind":"VirtualService","metadata":{"name":"api","namespace":"cindy"},"spec":{"hosts":["api"],"http":` + virtualServiceTestRoutes + `}}`
+	tests := []struct {
+		name        string
+		method      string
+		path        string
+		contentType string
+	}{
+		{
+			name:        "create",
+			method:      http.MethodPost,
+			path:        virtualServicesTestPath,
+			contentType: "application/json",
+		},
+		{
+			name:        "server-side apply",
+			method:      http.MethodPatch,
+			path:        virtualServicesTestPath + "/api",
+			contentType: "application/apply-patch+yaml",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			driver := istio.New(&model.DivertDeploy{}, "test", "cindy", nil, nil)
+			upstream, handler := newVirtualServiceUpstream(t, driver)
+			req := newVirtualServiceRequest(tt.method, tt.path, tt.contentType, virtualService)
+			rec := httptest.NewRecorder()
+
+			handler.ServeHTTP(rec, req)
+
+			require.Equal(t, http.StatusOK, rec.Code)
+			sent := &unstructured.Unstructured{}
+			require.NoError(t, yaml.Unmarshal([]byte(upstream.body), &sent.Object))
+			routes, err := json.Marshal(sent.Object["spec"].(map[string]interface{})["http"])
+			require.NoError(t, err)
+			require.JSONEq(t, virtualServiceTestDivertedRoutes, string(routes))
+			require.Equal(t, int64(len(upstream.body)), upstream.contentLength)
+		})
+	}
 }
 
 func TestIsVirtualServiceMergePatch(t *testing.T) {

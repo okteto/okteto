@@ -16,6 +16,7 @@ package deployable
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 
 	"github.com/okteto/okteto/pkg/divert"
 	"github.com/okteto/okteto/pkg/k8s/labels"
@@ -89,25 +90,25 @@ func (t *Translator) modifyObject(obj runtime.Object) error {
 	return nil
 }
 
-// modifyVirtualService applies the divert transformations to the spec of a virtual service
+// modifyVirtualService applies the divert transformations to the HTTP routes of a virtual service
 func (t *Translator) modifyVirtualService(obj *unstructured.Unstructured) error {
 	if t.divertDriver == nil {
 		return nil
 	}
 
-	rawSpec, found, err := unstructured.NestedMap(obj.Object, "spec")
+	routes, found, err := unstructured.NestedSlice(obj.Object, "spec", "http")
 	if err != nil || !found {
-		oktetoLog.Infof("skipping the divert of virtual service '%s': it has no valid spec", obj.GetName())
+		oktetoLog.Infof("skipping the divert of virtual service '%s': it has no valid HTTP routes", obj.GetName())
 		return nil
 	}
-	translatedSpec, err := t.divertVirtualServiceSpec(rawSpec)
+	changed, err := t.divertVirtualServiceRoutes(routes)
 	if err != nil {
 		return err
 	}
-	if translatedSpec == nil {
+	if !changed {
 		return nil
 	}
-	return unstructured.SetNestedMap(obj.Object, translatedSpec, "spec")
+	return unstructured.SetNestedSlice(obj.Object, routes, "spec", "http")
 }
 
 // ModifyVirtualServiceMergePatch applies the divert transformations to the HTTP routes of a JSON merge patch of a
@@ -129,46 +130,89 @@ func (t *Translator) ModifyVirtualServiceMergePatch(patch []byte) ([]byte, error
 		return patch, nil
 	}
 	routes, ok := spec["http"].([]interface{})
-	if !ok || len(routes) == 0 {
+	if !ok {
 		return patch, nil
 	}
 
-	translatedSpec, err := t.divertVirtualServiceSpec(map[string]interface{}{"http": routes})
+	changed, err := t.divertVirtualServiceRoutes(routes)
 	if err != nil {
 		return nil, err
 	}
-	if translatedSpec == nil {
+	if !changed {
 		return patch, nil
 	}
-	spec["http"] = translatedSpec["http"]
 	return json.Marshal(obj)
 }
 
-// divertVirtualServiceSpec returns the given fields of the spec of a virtual service with the divert transformations.
-// It returns nil when they can't be read as a virtual service, which is then sent as it is: the cluster is the one
-// that validates it
-func (t *Translator) divertVirtualServiceSpec(rawSpec map[string]interface{}) (map[string]interface{}, error) {
-	specAsBytes, err := json.Marshal(rawSpec)
+// divertVirtualServiceRoutes applies the divert transformations to the given HTTP routes of a virtual service, and
+// returns whether it changed any of them.
+//
+// The routes are read as a typed virtual service only to know which headers the divert driver sets on them. The typed
+// virtual service drops the fields it doesn't know, which are the ones added to Istio after the version of its API
+// that the CLI is built with: every field of a route but its headers is kept as it was sent. Routes that can't be read
+// as a virtual service are left as they are: the cluster is the one that validates them.
+func (t *Translator) divertVirtualServiceRoutes(routes []interface{}) (bool, error) {
+	if len(routes) == 0 {
+		return false, nil
+	}
+
+	specAsBytes, err := json.Marshal(map[string]interface{}{"http": routes})
 	if err != nil {
-		return nil, fmt.Errorf("could not process virtual service's spec: %w", err)
+		return false, fmt.Errorf("could not process the routes of a virtual service: %w", err)
 	}
 	spec := &istioNetworkingV1beta1.VirtualService{}
 	if err := json.Unmarshal(specAsBytes, spec); err != nil {
 		oktetoLog.Infof("error unmarshalling a virtual service on proxy: %s", err.Error())
-		return nil, nil
+		return false, nil
 	}
 
-	t.divertDriver.UpdateVirtualService(spec)
-
-	specAsBytes, err = json.Marshal(spec)
+	original, err := routeHeaders(spec)
 	if err != nil {
-		return nil, fmt.Errorf("could not process virtual service's spec: %w", err)
+		return false, err
 	}
-	var translatedSpec map[string]interface{}
-	if err := json.Unmarshal(specAsBytes, &translatedSpec); err != nil {
-		return nil, fmt.Errorf("could not process virtual service's spec: %w", err)
+	t.divertDriver.UpdateVirtualService(spec)
+	translated, err := routeHeaders(spec)
+	if err != nil {
+		return false, err
 	}
-	return translatedSpec, nil
+	if len(original) != len(routes) || len(translated) != len(routes) {
+		oktetoLog.Infof("skipping the divert of a virtual service: its routes don't match the ones that were sent")
+		return false, nil
+	}
+
+	changed := false
+	for i := range routes {
+		route, ok := routes[i].(map[string]interface{})
+		if !ok || reflect.DeepEqual(original[i], translated[i]) {
+			continue
+		}
+		if translated[i] == nil {
+			delete(route, "headers")
+		} else {
+			route["headers"] = translated[i]
+		}
+		changed = true
+	}
+	return changed, nil
+}
+
+// routeHeaders returns the headers of each HTTP route of a virtual service as they are sent to the cluster. It is nil
+// for the routes without headers
+func routeHeaders(spec *istioNetworkingV1beta1.VirtualService) ([]map[string]interface{}, error) {
+	result := make([]map[string]interface{}, len(spec.Http))
+	for i, route := range spec.Http {
+		if route == nil || route.Headers == nil {
+			continue
+		}
+		headersAsBytes, err := json.Marshal(route.Headers)
+		if err != nil {
+			return nil, fmt.Errorf("could not process the headers of a virtual service: %w", err)
+		}
+		if err := json.Unmarshal(headersAsBytes, &result[i]); err != nil {
+			return nil, fmt.Errorf("could not process the headers of a virtual service: %w", err)
+		}
+	}
+	return result, nil
 }
 
 // addMetadataLabels adds the deployed-by label to the object's metadata
