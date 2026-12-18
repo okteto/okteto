@@ -67,12 +67,12 @@ func New(divert *model.DivertDeploy, name, namespace string, c kubernetes.Interf
 		manager := NewManager(divertClient)
 		return gatewayapi.New(divert, name, namespace, c, manager), nil
 	case constants.OktetoDivertIstioDriver:
-		ic, err := virtualservices.GetIstioClient()
+		vsClient, err := virtualservices.GetClient()
 		if err != nil {
 			return nil, fmt.Errorf("error creating istio client: %w", err)
 		}
 
-		return istio.New(divert, name, namespace, c, ic), nil
+		return istio.New(divert, name, namespace, c, vsClient), nil
 	default:
 		return nil, fmt.Errorf("the divert driver '%s' isn't supported", divert.Driver)
 	}

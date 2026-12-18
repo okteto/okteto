@@ -969,8 +969,6 @@ honnef.co/go/tools v0.0.0-20190523083050-ea95bdfd59fc/go.mod h1:rf3lG4BRIbNafJWh
 honnef.co/go/tools v0.0.1-2019.2.3/go.mod h1:a3bituU0lyd329TUQxRnasdCoJDkEUEAqEt0JzvZhAg=
 istio.io/api v1.32.2-0.20261216012523-22190d5fd67f h1:St/NY8RHHLd8aD4/MfMP70lKlXdIkS+BhjNvYxGyBas=
 istio.io/api v1.32.2-0.20261216012523-22190d5fd67f/go.mod h1:+brQWcBHoROuyA6fv8rbgg8Kfn0RCGuqoY0duCMuSLA=
-istio.io/client-go v1.32.2 h1:iaDWXEwHoggIdfwd1fLd9HWgCi1C3xjGJxfFAVawik4=
-istio.io/client-go v1.32.2/go.mod h1:etotCih4GNoYlh6AzrZZ4lc3jPwWfRi8F3KeWdXsyOI=
 k8s.io/api v0.37.2 h1:PnxqnUFy93jr2GcpWDkKOm8wfy25kT9wa572MuQS8oc=
 k8s.io/api v0.37.2/go.mod h1:+NVRLft99kx+Jg9v34GmHw867Dapim89TSyCsn2hK+M=
 k8s.io/apimachinery v0.37.2 h1:G4t9RGoPDbQML38hz/kQQiltttgd3egg2ODCR8aIc2o=
