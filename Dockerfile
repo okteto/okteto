@@ -133,7 +133,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /usr/src/git
 RUN curl -fSL \
-      "https://mirrors.edge.kernel.org/pub/software/scm/git/git-${GIT_VERSION}.tar.gz" \
+      "https://cdn.kernel.org/pub/software/scm/git/git-${GIT_VERSION}.tar.gz" \
       -o git.tar.gz \
   && tar -xzf git.tar.gz --strip-components=1 \
   && rm git.tar.gz

@@ -77,7 +77,7 @@ Then list each CVE found with details:
   - kubectl: https://github.com/kubernetes/kubernetes/releases
   - helm: https://github.com/helm/helm/releases
   - kustomize: https://github.com/kubernetes-sigs/kustomize/releases
-  - git: https://mirrors.edge.kernel.org/pub/software/scm/git/
+  - git: https://cdn.kernel.org/pub/software/scm/git/
 - Update version ARG at top of Dockerfile (e.g., `ARG KUBECTL_VERSION=1.34.5`)
 - Follow version update policy above
 
