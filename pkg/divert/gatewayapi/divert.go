@@ -17,6 +17,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/okteto/okteto/pkg/constants"
 	"github.com/okteto/okteto/pkg/divert/k8s"
@@ -31,6 +32,12 @@ import (
 
 const (
 	divertCRDMaxLength = 253
+
+	// readyTimeout is how long a deploy waits for the Okteto instance to tell whether it applied the divert
+	// resources. The instances that don't tell make every deploy wait for it, so it is short
+	readyTimeout = 5 * time.Second
+	// readyInterval is the time between two checks of the status of the divert resources
+	readyInterval = 250 * time.Millisecond
 
 	// hostDivertInfix separates the name of the deployment from the name of the HTTPRoute in the name of the divert
 	// resource of a host, so it can't be confused with the divert resource of a service
@@ -50,6 +57,8 @@ type Driver struct {
 	namespace     string
 	divert        model.DivertDeploy
 	divertManager DivertManager
+	readyTimeout  time.Duration
+	readyInterval time.Duration
 }
 
 func New(divert *model.DivertDeploy, name, namespace string, divertManager DivertManager) *Driver {
@@ -58,6 +67,8 @@ func New(divert *model.DivertDeploy, name, namespace string, divertManager Diver
 		namespace:     namespace,
 		divert:        *divert,
 		divertManager: divertManager,
+		readyTimeout:  readyTimeout,
+		readyInterval: readyInterval,
 	}
 }
 
@@ -77,6 +88,10 @@ func (d *Driver) Deploy(ctx context.Context) error {
 
 	if err := d.deleteOrphanDiverts(ctx, existing, diverts); err != nil {
 		return fmt.Errorf("error deleting orphan divert resources: %w", err)
+	}
+
+	if err := d.waitUntilApplied(ctx, diverts); err != nil {
+		return err
 	}
 
 	oktetoLog.StopSpinner()
@@ -227,6 +242,83 @@ func (d *Driver) deployDivertResources(ctx context.Context, diverts []*k8s.Diver
 		}
 	}
 
+	return nil
+}
+
+// waitUntilApplied waits for the Okteto instance to report that it applied the given divert resources, and fails
+// with its reason if it rejected one, like the divert of a service that its owner didn't share. The Okteto instances
+// that don't report the status of the divert resources apply them silently: after readyTimeout, the divert resources
+// without a status are taken as applied.
+func (d *Driver) waitUntilApplied(ctx context.Context, diverts []*k8s.Divert) error {
+	if len(diverts) == 0 {
+		return nil
+	}
+
+	timeout := time.NewTimer(d.readyTimeout)
+	defer timeout.Stop()
+	ticker := time.NewTicker(d.readyInterval)
+	defer ticker.Stop()
+	for {
+		existing, err := d.divertManager.List(ctx, d.namespace)
+		if err != nil {
+			return err
+		}
+		pending, err := checkApplied(diverts, existing)
+		if err != nil {
+			return err
+		}
+		if !pending {
+			return nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timeout.C:
+			oktetoLog.Infof("the status of the divert resources was not reported after %s, continuing", d.readyTimeout)
+			return nil
+		case <-ticker.C:
+		}
+	}
+}
+
+// checkApplied looks for the status of the declared divert resources in the existing ones. It returns an error if
+// one was rejected, and whether the status of any of them is still unknown
+func checkApplied(declared, existing []*k8s.Divert) (bool, error) {
+	byName := make(map[string]*k8s.Divert, len(existing))
+	for _, div := range existing {
+		byName[div.Name] = div
+	}
+
+	pending := false
+	for _, div := range declared {
+		ready := readyCondition(byName[div.Name])
+		if ready == nil {
+			pending = true
+			continue
+		}
+		if ready.Status == metav1.ConditionFalse {
+			if div.IsHost() {
+				return false, fmt.Errorf("error diverting host %s/%s: %s", div.Spec.SharedNamespace, div.Spec.HTTPRoute, ready.Message)
+			}
+			return false, fmt.Errorf("error diverting service %s/%s: %s", div.Spec.SharedNamespace, div.Spec.Service, ready.Message)
+		}
+	}
+	return pending, nil
+}
+
+// readyCondition returns the Ready condition of a divert resource, or nil if the Okteto instance didn't report it for
+// its current spec yet
+func readyCondition(div *k8s.Divert) *metav1.Condition {
+	if div == nil {
+		return nil
+	}
+	for i := range div.Status.Conditions {
+		condition := &div.Status.Conditions[i]
+		if condition.Type == k8s.ReadyCondition && condition.ObservedGeneration == div.Generation {
+			return condition
+		}
+	}
 	return nil
 }
 

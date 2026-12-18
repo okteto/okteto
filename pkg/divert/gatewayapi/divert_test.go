@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/okteto/okteto/pkg/divert/k8s"
 	"github.com/okteto/okteto/pkg/model"
@@ -606,6 +607,10 @@ func Test_Deploy(t *testing.T) {
 	dm.On("CreateOrUpdate", mock.Anything, newDivert("test-api", k8s.DivertSpec{Service: "api", SharedNamespace: "staging"})).Return(nil).Once()
 	dm.On("CreateOrUpdate", mock.Anything, newDivert("test-httproute-frontend", k8s.DivertSpec{HTTPRoute: "frontend", SharedNamespace: "staging"})).Return(nil).Once()
 	dm.On("Delete", mock.Anything, "test-old", "cindy").Return(nil).Once()
+	dm.On("List", mock.Anything, "cindy").Return([]*k8s.Divert{
+		withReady(newDivert("test-api", k8s.DivertSpec{Service: "api", SharedNamespace: "staging"}), metav1.ConditionTrue, "applied"),
+		withReady(newDivert("test-httproute-frontend", k8s.DivertSpec{HTTPRoute: "frontend", SharedNamespace: "staging"}), metav1.ConditionTrue, "applied"),
+	}, nil).Once()
 
 	d := New(&model.DivertDeploy{
 		Services: []model.DivertService{{Name: "api", Namespace: "staging"}},
@@ -616,6 +621,115 @@ func Test_Deploy(t *testing.T) {
 
 	require.NoError(t, err)
 	dm.AssertExpectations(t)
+}
+
+func Test_Deploy_RejectedDivert(t *testing.T) {
+	dm := &fakeDivertManager{}
+	dm.On("List", mock.Anything, "cindy").Return([]*k8s.Divert{}, nil).Once()
+	dm.On("CreateOrUpdate", mock.Anything, mock.Anything).Return(nil).Once()
+	dm.On("List", mock.Anything, "cindy").Return([]*k8s.Divert{
+		withReady(newDivert("test-api", k8s.DivertSpec{Service: "api", SharedNamespace: "staging"}), metav1.ConditionFalse, "Service 'staging/api' is not shared"),
+	}, nil).Once()
+	d := New(&model.DivertDeploy{Services: []model.DivertService{{Name: "api", Namespace: "staging"}}}, "test", "cindy", dm)
+
+	err := d.Deploy(context.Background())
+
+	require.EqualError(t, err, "error diverting service staging/api: Service 'staging/api' is not shared")
+	dm.AssertExpectations(t)
+}
+
+// withReady returns the divert resource with the Ready condition that the Okteto instance reports for its spec
+func withReady(div *k8s.Divert, status metav1.ConditionStatus, message string) *k8s.Divert {
+	div.Generation = 2
+	div.Status.Conditions = []metav1.Condition{{
+		Type:               k8s.ReadyCondition,
+		Status:             status,
+		Message:            message,
+		ObservedGeneration: div.Generation,
+	}}
+	return div
+}
+
+// newWaitingDriver returns a driver that waits a short time for the status of its divert resources
+func newWaitingDriver(dm DivertManager) *Driver {
+	d := New(&model.DivertDeploy{}, "test", "cindy", dm)
+	d.readyTimeout = 200 * time.Millisecond
+	d.readyInterval = time.Millisecond
+	return d
+}
+
+func Test_waitUntilApplied_Nothing(t *testing.T) {
+	dm := &fakeDivertManager{}
+
+	err := newWaitingDriver(dm).waitUntilApplied(context.Background(), nil)
+
+	require.NoError(t, err)
+	dm.AssertNotCalled(t, "List", mock.Anything, mock.Anything)
+}
+
+func Test_waitUntilApplied_RejectedHost(t *testing.T) {
+	host := newDivert("test-httproute-frontend", k8s.DivertSpec{HTTPRoute: "frontend", SharedNamespace: "staging"})
+	rejected := withReady(host.DeepCopy(), metav1.ConditionFalse, "HTTPRoute 'staging/frontend' not found")
+	dm := &fakeDivertManager{}
+	dm.On("List", mock.Anything, "cindy").Return([]*k8s.Divert{rejected}, nil).Once()
+
+	err := newWaitingDriver(dm).waitUntilApplied(context.Background(), []*k8s.Divert{host})
+
+	require.EqualError(t, err, "error diverting host staging/frontend: HTTPRoute 'staging/frontend' not found")
+}
+
+func Test_waitUntilApplied_WaitsForTheStatus(t *testing.T) {
+	api := newDivert("test-api", k8s.DivertSpec{Service: "api", SharedNamespace: "staging"})
+	// The status of the spec that the divert resource had before
+	stale := withReady(api.DeepCopy(), metav1.ConditionFalse, "Service 'staging/api' is not shared")
+	stale.Generation = 3
+	dm := &fakeDivertManager{}
+	dm.On("List", mock.Anything, "cindy").Return([]*k8s.Divert{}, nil).Once()
+	dm.On("List", mock.Anything, "cindy").Return([]*k8s.Divert{api.DeepCopy()}, nil).Once()
+	dm.On("List", mock.Anything, "cindy").Return([]*k8s.Divert{stale}, nil).Once()
+	dm.On("List", mock.Anything, "cindy").Return([]*k8s.Divert{withReady(api.DeepCopy(), metav1.ConditionTrue, "applied")}, nil).Once()
+
+	err := newWaitingDriver(dm).waitUntilApplied(context.Background(), []*k8s.Divert{api})
+
+	require.NoError(t, err)
+	dm.AssertExpectations(t)
+}
+
+func Test_waitUntilApplied_InstanceWithoutStatus(t *testing.T) {
+	api := newDivert("test-api", k8s.DivertSpec{Service: "api", SharedNamespace: "staging"})
+	dm := &fakeDivertManager{}
+	dm.On("List", mock.Anything, "cindy").Return([]*k8s.Divert{api.DeepCopy()}, nil)
+	d := newWaitingDriver(dm)
+	d.readyTimeout = 20 * time.Millisecond
+
+	err := d.waitUntilApplied(context.Background(), []*k8s.Divert{api})
+
+	require.NoError(t, err)
+}
+
+func Test_waitUntilApplied_ListError(t *testing.T) {
+	api := newDivert("test-api", k8s.DivertSpec{Service: "api", SharedNamespace: "staging"})
+	dm := &fakeDivertManager{}
+	dm.On("List", mock.Anything, "cindy").Return([]*k8s.Divert{}, assert.AnError).Once()
+
+	err := newWaitingDriver(dm).waitUntilApplied(context.Background(), []*k8s.Divert{api})
+
+	require.ErrorIs(t, err, assert.AnError)
+}
+
+func Test_waitUntilApplied_ContextCancelled(t *testing.T) {
+	api := newDivert("test-api", k8s.DivertSpec{Service: "api", SharedNamespace: "staging"})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	dm := &fakeDivertManager{}
+	dm.On("List", mock.Anything, "cindy").Return([]*k8s.Divert{api.DeepCopy()}, nil)
+	d := newWaitingDriver(dm)
+	d.readyTimeout = time.Minute
+	d.readyInterval = time.Minute
+
+	err := d.waitUntilApplied(ctx, []*k8s.Divert{api})
+
+	require.ErrorIs(t, err, context.Canceled)
 }
 
 func Test_Deploy_ListError(t *testing.T) {
