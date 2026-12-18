@@ -17,6 +17,7 @@ import (
 	"context"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -825,4 +826,52 @@ func TestRunCommandsSectionDoesNotPersistCatalogSecretVariables(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, exec.envs[0], "API_TOKEN=secret-value")
 	assert.Equal(t, []string{"USER_VAR=value"}, cmapHandler.updatedEnvs)
+}
+
+// The okteto deploys that the commands run inherit the divert configuration from this variable
+func TestRunDeployPassesTheDivertConfigurationToTheCommands(t *testing.T) {
+	setFakeOktetoContext(t)
+	exec := &fakeDestroyExecutor{}
+	r := newCatalogTestDeployRunner(exec, &fakeCmapHandler{})
+	r.Proxy.(*fakeProxy).On("SetDivert", mock.Anything).Return()
+	divertConfig := &model.DivertDeploy{
+		Driver:   constants.OktetoDivertGatewayAPIDriver,
+		Services: []model.DivertService{{Name: "api", Namespace: "staging"}},
+	}
+	expected, err := divertConfig.InheritedEnvVar()
+	require.NoError(t, err)
+
+	err = r.RunDeploy(context.Background(), DeployParameters{
+		Name:      "test",
+		Namespace: "test",
+		Deployable: Entity{
+			Divert:   divertConfig,
+			Commands: []model.DeployCommand{{Name: "deploy", Command: "okteto deploy -f app/okteto.yml"}},
+		},
+	})
+
+	require.NoError(t, err)
+	require.Len(t, exec.envs, 1)
+	require.Contains(t, exec.envs[0], expected)
+	require.Contains(t, exec.envs[0], constants.OktetoWithinDeployCommandContextEnvVar+"=true")
+}
+
+func TestRunDeployWithoutDivertPassesNoDivertConfigurationToTheCommands(t *testing.T) {
+	setFakeOktetoContext(t)
+	exec := &fakeDestroyExecutor{}
+	r := newCatalogTestDeployRunner(exec, &fakeCmapHandler{})
+
+	err := r.RunDeploy(context.Background(), DeployParameters{
+		Name:      "test",
+		Namespace: "test",
+		Deployable: Entity{
+			Commands: []model.DeployCommand{{Name: "deploy", Command: "okteto deploy -f app/okteto.yml"}},
+		},
+	})
+
+	require.NoError(t, err)
+	require.Len(t, exec.envs, 1)
+	require.False(t, slices.ContainsFunc(exec.envs[0], func(variable string) bool {
+		return strings.HasPrefix(variable, constants.OktetoInheritedDivertEnvVar+"=")
+	}))
 }

@@ -41,6 +41,10 @@ type fakeDivert struct {
 	called bool
 }
 
+func (*fakeDivert) UpdateHTTPRoute(route metav1.Object) {
+	route.SetAnnotations(map[string]string{"diverted": "true"})
+}
+
 func (f *fakeDivert) UpdatePod(spec apiv1.PodSpec) apiv1.PodSpec {
 	f.called = true
 	spec.Hostname = modifiedHostName

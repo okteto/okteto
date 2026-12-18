@@ -16,7 +16,6 @@ package istio
 import (
 	"testing"
 
-	"github.com/okteto/okteto/pkg/model"
 	"github.com/stretchr/testify/assert"
 	apiv1 "k8s.io/api/core/v1"
 )
@@ -121,7 +120,7 @@ func Test_UpdatePod(t *testing.T) {
 						Env: []apiv1.EnvVar{
 							{
 								Name:  "OKTETO_SHARED_ENVIRONMENT",
-								Value: "staging",
+								Value: "",
 							},
 							{
 								Name:  "OKTETO_DIVERTED_ENVIRONMENT",
@@ -134,9 +133,6 @@ func Test_UpdatePod(t *testing.T) {
 			driver: &Driver{
 				name:      "test",
 				namespace: "cindy",
-				divert: model.DivertDeploy{
-					Namespace: "staging",
-				},
 			},
 		},
 		{
@@ -169,7 +165,7 @@ func Test_UpdatePod(t *testing.T) {
 							},
 							{
 								Name:  "OKTETO_SHARED_ENVIRONMENT",
-								Value: "staging",
+								Value: "",
 							},
 							{
 								Name:  "OKTETO_DIVERTED_ENVIRONMENT",
@@ -182,9 +178,6 @@ func Test_UpdatePod(t *testing.T) {
 			driver: &Driver{
 				name:      "test",
 				namespace: "cindy",
-				divert: model.DivertDeploy{
-					Namespace: "staging",
-				},
 			},
 		},
 		{
@@ -212,7 +205,7 @@ func Test_UpdatePod(t *testing.T) {
 						Env: []apiv1.EnvVar{
 							{
 								Name:  "OKTETO_SHARED_ENVIRONMENT",
-								Value: "staging",
+								Value: "",
 							},
 							{
 								Name:  "OKTETO_DIVERTED_ENVIRONMENT",
@@ -229,7 +222,7 @@ func Test_UpdatePod(t *testing.T) {
 							},
 							{
 								Name:  "OKTETO_SHARED_ENVIRONMENT",
-								Value: "staging",
+								Value: "",
 							},
 							{
 								Name:  "OKTETO_DIVERTED_ENVIRONMENT",
@@ -242,9 +235,6 @@ func Test_UpdatePod(t *testing.T) {
 			driver: &Driver{
 				name:      "test",
 				namespace: "cindy",
-				divert: model.DivertDeploy{
-					Namespace: "staging",
-				},
 			},
 		},
 		{
@@ -272,7 +262,7 @@ func Test_UpdatePod(t *testing.T) {
 						Env: []apiv1.EnvVar{
 							{
 								Name:  "OKTETO_SHARED_ENVIRONMENT",
-								Value: "staging",
+								Value: "",
 							},
 							{
 								Name:  "OKTETO_DIVERTED_ENVIRONMENT",
@@ -289,7 +279,7 @@ func Test_UpdatePod(t *testing.T) {
 							},
 							{
 								Name:  "OKTETO_SHARED_ENVIRONMENT",
-								Value: "staging",
+								Value: "",
 							},
 							{
 								Name:  "OKTETO_DIVERTED_ENVIRONMENT",
@@ -302,9 +292,6 @@ func Test_UpdatePod(t *testing.T) {
 			driver: &Driver{
 				name:      "test",
 				namespace: "cindy",
-				divert: model.DivertDeploy{
-					Namespace: "staging",
-				},
 			},
 		},
 		{
@@ -337,7 +324,7 @@ func Test_UpdatePod(t *testing.T) {
 						Env: []apiv1.EnvVar{
 							{
 								Name:  "OKTETO_SHARED_ENVIRONMENT",
-								Value: "staging",
+								Value: "",
 							},
 							{
 								Name:  "OKTETO_DIVERTED_ENVIRONMENT",
@@ -354,7 +341,7 @@ func Test_UpdatePod(t *testing.T) {
 							},
 							{
 								Name:  "OKTETO_SHARED_ENVIRONMENT",
-								Value: "staging",
+								Value: "",
 							},
 							{
 								Name:  "OKTETO_DIVERTED_ENVIRONMENT",
@@ -369,7 +356,7 @@ func Test_UpdatePod(t *testing.T) {
 						Env: []apiv1.EnvVar{
 							{
 								Name:  "OKTETO_SHARED_ENVIRONMENT",
-								Value: "staging",
+								Value: "",
 							},
 							{
 								Name:  "OKTETO_DIVERTED_ENVIRONMENT",
@@ -382,9 +369,6 @@ func Test_UpdatePod(t *testing.T) {
 			driver: &Driver{
 				name:      "test",
 				namespace: "cindy",
-				divert: model.DivertDeploy{
-					Namespace: "staging",
-				},
 			},
 		},
 	}

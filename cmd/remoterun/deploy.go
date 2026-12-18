@@ -75,8 +75,6 @@ external:
 ...
 divert:
   driver: istio
-  namespace: ns-1
-  service: service-b
   virtualServices: [{name: service-b, namespace: ns-1}]
   hosts:
     - virtualService: service-a

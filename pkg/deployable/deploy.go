@@ -247,6 +247,15 @@ func (r *DeployRunner) RunDeploy(ctx context.Context, params DeployParameters) e
 
 	defer r.CleanUp(ctx, nil)
 
+	if !params.Deployable.Divert.IsEmpty() {
+		// The okteto deploys run by the commands inherit the divert configuration, if their manifests have none
+		inheritedDivert, err := params.Deployable.Divert.InheritedEnvVar()
+		if err != nil {
+			return err
+		}
+		params.Variables = append(params.Variables, inheritedDivert)
+	}
+
 	// Tokens should be always masked from the logs
 	maskContextTokens()
 	keyValueVarParts := 2

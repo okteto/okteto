@@ -51,6 +51,10 @@ const (
 	// OktetoWithinDeployCommandContextEnvVar defines if an okteto command is executed by deploy command
 	OktetoWithinDeployCommandContextEnvVar = "OKTETO_WITHIN_DEPLOY_COMMAND_CONTEXT"
 
+	// OktetoInheritedDivertEnvVar holds the divert configuration of a deploy, for the okteto deploys it runs in its
+	// commands
+	OktetoInheritedDivertEnvVar = "OKTETO_INHERITED_DIVERT"
+
 	// OktetoOriginEnvVar holds the origin of the action (cli, web, github-action, okteto-deploy...),
 	// injected by the backend as a.Spec.Source and reported as trigger_source in analytics events.
 	OktetoOriginEnvVar = "OKTETO_ORIGIN"

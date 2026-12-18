@@ -14,6 +14,7 @@
 package divert
 
 import (
+	"context"
 	"testing"
 
 	"github.com/okteto/okteto/pkg/constants"
@@ -61,7 +62,28 @@ func TestNew_NotOktetoContext(t *testing.T) {
 func TestNew_GatewayAPIDriver(t *testing.T) {
 	setOktetoContext(t, true)
 
-	d, err := New(&model.DivertDeploy{Driver: constants.OktetoDivertGatewayAPIDriver, Namespace: "staging"}, "app", "test", fake.NewSimpleClientset(), io.NewIOController())
+	d, err := New(&model.DivertDeploy{Driver: constants.OktetoDivertGatewayAPIDriver, Services: []model.DivertService{{Name: "api", Namespace: "staging"}}}, "app", "test", fake.NewSimpleClientset(), io.NewIOController())
+
+	require.NoError(t, err)
+	require.IsType(t, &gatewayapi.Driver{}, d)
+}
+
+// The context of these tests is the one of an Okteto instance without the divert resources
+func TestNew_GatewayAPIDriver_InstanceWithoutDivertResources(t *testing.T) {
+	setOktetoContext(t, true)
+	d, err := New(&model.DivertDeploy{Driver: constants.OktetoDivertGatewayAPIDriver, Services: []model.DivertService{{Name: "api", Namespace: "staging"}}}, "app", "test", fake.NewSimpleClientset(), io.NewIOController())
+	require.NoError(t, err)
+
+	err = d.Deploy(context.Background())
+
+	require.ErrorIs(t, err, gatewayapi.ErrDivertNotSupported)
+}
+
+func TestNew_GatewayAPIDriver_InstanceWithDivertResources(t *testing.T) {
+	setOktetoContext(t, true)
+	okteto.GetContext().DivertCRDSEnabled = true
+
+	d, err := New(&model.DivertDeploy{Driver: constants.OktetoDivertGatewayAPIDriver, Services: []model.DivertService{{Name: "api", Namespace: "staging"}}}, "app", "test", fake.NewSimpleClientset(), io.NewIOController())
 
 	require.NoError(t, err)
 	require.IsType(t, &gatewayapi.Driver{}, d)
@@ -80,7 +102,7 @@ func TestNew_IstioDriver(t *testing.T) {
 func TestNew_LegacyNginxDriver(t *testing.T) {
 	setOktetoContext(t, true)
 
-	d, err := New(&model.DivertDeploy{Driver: "nginx", Namespace: "staging"}, "app", "test", fake.NewSimpleClientset(), io.NewIOController())
+	d, err := New(&model.DivertDeploy{Driver: "nginx", Services: []model.DivertService{{Name: "api", Namespace: "staging"}}}, "app", "test", fake.NewSimpleClientset(), io.NewIOController())
 
 	require.NoError(t, err)
 	require.IsType(t, &gatewayapi.Driver{}, d)
@@ -108,7 +130,7 @@ func TestNew_UnsupportedDriver(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			setOktetoContext(t, true)
 
-			d, err := New(&model.DivertDeploy{Driver: tt.driver, Namespace: "staging"}, "app", "test", fake.NewSimpleClientset(), io.NewIOController())
+			d, err := New(&model.DivertDeploy{Driver: tt.driver}, "app", "test", fake.NewSimpleClientset(), io.NewIOController())
 
 			require.EqualError(t, err, tt.expectedErr)
 			require.Nil(t, d)

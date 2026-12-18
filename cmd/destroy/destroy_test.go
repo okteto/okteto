@@ -65,8 +65,7 @@ var fakeManifest = &model.Manifest{
 var fakeManifestWithDivert = &model.Manifest{
 	Deploy: &model.DeployInfo{
 		Divert: &model.DivertDeploy{
-			Namespace: "test",
-			Driver:    "test-driver",
+			Driver: "test-driver",
 		},
 	},
 }
@@ -158,6 +157,10 @@ func (fd *fakeDivertDriver) UpdatePod(spec v1.PodSpec) v1.PodSpec {
 
 func (fd *fakeDivertDriver) UpdateVirtualService(vs *istioNetworkingV1beta1.VirtualService) {
 	fd.Called(vs)
+}
+
+func (fd *fakeDivertDriver) UpdateHTTPRoute(route metav1.Object) {
+	fd.Called(route)
 }
 
 type fakePipelineDestroyer struct {
@@ -1123,7 +1126,8 @@ func TestHasDivert(t *testing.T) {
 			manifest: &model.Manifest{
 				Deploy: &model.DeployInfo{
 					Divert: &model.DivertDeploy{
-						Namespace: "test-namespace",
+						Driver:   constants.OktetoDivertGatewayAPIDriver,
+						Services: []model.DivertService{{Name: "api", Namespace: "test-namespace"}},
 					},
 				},
 			},
@@ -1135,7 +1139,8 @@ func TestHasDivert(t *testing.T) {
 			manifest: &model.Manifest{
 				Deploy: &model.DeployInfo{
 					Divert: &model.DivertDeploy{
-						Namespace: "test-namespace",
+						Driver:   constants.OktetoDivertGatewayAPIDriver,
+						Services: []model.DivertService{{Name: "api", Namespace: "test-namespace"}},
 					},
 				},
 			},

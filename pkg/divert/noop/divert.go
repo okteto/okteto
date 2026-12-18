@@ -18,6 +18,7 @@ import (
 
 	istioNetworkingV1beta1 "istio.io/api/networking/v1beta1"
 	apiv1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // Driver struct for noop divert driver. It is an empty implementation for flows
@@ -39,3 +40,5 @@ func (*Driver) UpdatePod(pod apiv1.PodSpec) apiv1.PodSpec {
 }
 
 func (*Driver) UpdateVirtualService(_ *istioNetworkingV1beta1.VirtualService) {}
+
+func (*Driver) UpdateHTTPRoute(_ metav1.Object) {}

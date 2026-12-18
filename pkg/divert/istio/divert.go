@@ -25,6 +25,7 @@ import (
 	istioclientset "istio.io/client-go/pkg/clientset/versioned"
 	apiv1 "k8s.io/api/core/v1"
 	k8sErrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 )
 
@@ -122,13 +123,14 @@ func (d *Driver) Destroy(ctx context.Context) error {
 
 func (d *Driver) UpdatePod(pod apiv1.PodSpec) apiv1.PodSpec {
 	// Add or update environment variables for all containers
+	// The shared environment is empty: the istio driver has no namespace to divert, only virtual services
 	for i := range pod.InitContainers {
-		updateEnvVar(&pod.InitContainers[i].Env, constants.OktetoSharedEnvironmentEnvVar, d.divert.Namespace)
+		updateEnvVar(&pod.InitContainers[i].Env, constants.OktetoSharedEnvironmentEnvVar, "")
 		updateEnvVar(&pod.InitContainers[i].Env, constants.OktetoDivertedEnvironmentEnvVar, d.namespace)
 	}
 
 	for i := range pod.Containers {
-		updateEnvVar(&pod.Containers[i].Env, constants.OktetoSharedEnvironmentEnvVar, d.divert.Namespace)
+		updateEnvVar(&pod.Containers[i].Env, constants.OktetoSharedEnvironmentEnvVar, "")
 		updateEnvVar(&pod.Containers[i].Env, constants.OktetoDivertedEnvironmentEnvVar, d.namespace)
 	}
 	return pod
@@ -137,6 +139,9 @@ func (d *Driver) UpdatePod(pod apiv1.PodSpec) apiv1.PodSpec {
 func (d *Driver) UpdateVirtualService(vs *istioNetworkingV1beta1.VirtualService) {
 	d.injectDivertHeader(vs)
 }
+
+// UpdateHTTPRoute implements the interface divert.Driver. The istio driver doesn't change HTTPRoutes
+func (*Driver) UpdateHTTPRoute(_ metav1.Object) {}
 
 func (d *Driver) retryTranslateDivertVirtualService(ctx context.Context, divertVS model.DivertVirtualService) error {
 	var err error

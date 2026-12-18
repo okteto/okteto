@@ -20,18 +20,25 @@ import (
 	"github.com/okteto/okteto/pkg/k8s/httproutes"
 	"github.com/okteto/okteto/pkg/model"
 	"github.com/okteto/okteto/pkg/types"
+	gatewayv1 "sigs.k8s.io/gateway-api/apis/v1"
 )
+
+// httpRouteClient deploys HTTPRoutes in the cluster
+type httpRouteClient interface {
+	Deploy(ctx context.Context, httpRoute *gatewayv1.HTTPRoute) error
+}
 
 // httpRouteDeployer deploys endpoints using Gateway API HTTPRoute
 type httpRouteDeployer struct {
-	client          *httproutes.Client
+	client          httpRouteClient
+	divert          Divert
 	stackName       string
 	namespace       string
 	clusterMetadata types.ClusterMetadata
 }
 
 func (d *httpRouteDeployer) DeployServiceEndpoint(ctx context.Context, name, serviceName string, port model.Port, stack *model.Stack) error {
-	return deployK8sEndpointHTTPRoute(ctx, name, serviceName, port, stack, d.client, d.clusterMetadata)
+	return deployK8sEndpointHTTPRoute(ctx, name, serviceName, port, stack, d.client, d.clusterMetadata, d.divert)
 }
 
 func (d *httpRouteDeployer) DeployComposeEndpoint(ctx context.Context, name string, endpoint model.Endpoint, stack *model.Stack) error {
@@ -42,20 +49,25 @@ func (d *httpRouteDeployer) DeployComposeEndpoint(ctx context.Context, name stri
 		GatewayNamespace: d.clusterMetadata.GatewayNamespace,
 	}
 	httpRoute := httproutes.Translate(name, endpoint, translateOptions)
+	if d.divert != nil {
+		d.divert.UpdateHTTPRoute(httpRoute)
+	}
 	return d.client.Deploy(ctx, httpRoute)
 }
 
-// NewHTTPRouteDeployer creates a new HTTPRoute endpoint deployer
-func NewHTTPRouteDeployer(client *httproutes.Client, stackName, namespace string, clusterMetadata types.ClusterMetadata) EndpointDeployer {
+// NewHTTPRouteDeployer creates a new HTTPRoute endpoint deployer. The divert, if any, modifies the HTTPRoutes of the
+// endpoints before they are deployed
+func NewHTTPRouteDeployer(client *httproutes.Client, stackName, namespace string, clusterMetadata types.ClusterMetadata, divert Divert) EndpointDeployer {
 	return &httpRouteDeployer{
 		client:          client,
+		divert:          divert,
 		stackName:       stackName,
 		namespace:       namespace,
 		clusterMetadata: clusterMetadata,
 	}
 }
 
-func deployK8sEndpointHTTPRoute(ctx context.Context, httpRouteName, svcName string, port model.Port, s *model.Stack, c *httproutes.Client, metadata types.ClusterMetadata) error {
+func deployK8sEndpointHTTPRoute(ctx context.Context, httpRouteName, svcName string, port model.Port, s *model.Stack, c httpRouteClient, metadata types.ClusterMetadata, divert Divert) error {
 	// create a new endpoint for this port httproute deployment
 	endpoint := model.Endpoint{
 		Labels:      translateLabels(svcName, s),
@@ -83,6 +95,9 @@ func deployK8sEndpointHTTPRoute(ctx context.Context, httpRouteName, svcName stri
 		GatewayNamespace: metadata.GatewayNamespace,
 	}
 	httpRoute := httproutes.Translate(httpRouteName, endpoint, translateOptions)
+	if divert != nil {
+		divert.UpdateHTTPRoute(httpRoute)
+	}
 
 	return c.Deploy(ctx, httpRoute)
 }

@@ -23,6 +23,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	apiv1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 )
 
@@ -69,6 +70,11 @@ func (t *Translator) modifyObject(obj runtime.Object) error {
 		}
 	case *appsv1.ReplicaSet:
 		return t.modifyPodTemplateSpec(&o.Spec.Template)
+	case *unstructured.Unstructured:
+		gvk := o.GroupVersionKind()
+		if gvk.Group == "gateway.networking.k8s.io" && gvk.Kind == "HTTPRoute" {
+			t.modifyHTTPRoute(o)
+		}
 	}
 
 	return nil
@@ -113,6 +119,13 @@ func (t *Translator) addMetadataLabels(obj runtime.Object) error {
 	}
 
 	return nil
+}
+
+// modifyHTTPRoute applies the divert transformations to an HTTPRoute deployed by the manifest, if the driver is set
+func (t *Translator) modifyHTTPRoute(route *unstructured.Unstructured) {
+	if t.divertDriver != nil {
+		t.divertDriver.UpdateHTTPRoute(route)
+	}
 }
 
 // modifyPodTemplateSpec modifies a PodTemplateSpec by adding labels and applying divert transformations

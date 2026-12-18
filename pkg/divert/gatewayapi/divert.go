@@ -15,8 +15,10 @@ package gatewayapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/okteto/okteto/pkg/constants"
 	"github.com/okteto/okteto/pkg/divert/k8s"
@@ -25,13 +27,26 @@ import (
 	"github.com/okteto/okteto/pkg/model"
 	istioNetworkingV1beta1 "istio.io/api/networking/v1beta1"
 	apiv1 "k8s.io/api/core/v1"
+	k8sErrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes"
 )
 
-var (
+const (
 	divertCRDMaxLength = 253
+
+	// readyTimeout is how long a deploy waits for the Okteto instance to tell whether it applied the divert
+	// resources. The instances that don't tell make every deploy wait for it, so it is short
+	readyTimeout = 5 * time.Second
+	// readyInterval is the time between two checks of the status of the divert resources
+	readyInterval = 250 * time.Millisecond
+
+	// hostDivertInfix separates the name of the deployment from the name of the HTTPRoute in the name of the divert
+	// resource of a host, so it can't be confused with the divert resource of a service
+	hostDivertInfix = "httproute"
 )
+
+// ErrDivertNotSupported is the error of a deploy with divert in an Okteto instance without the divert resources
+var ErrDivertNotSupported = errors.New("your Okteto instance doesn't support Divert with the gateway-api driver: upgrade it to a version that supports it and make sure Divert is enabled")
 
 // DivertManager interface defines the methods for managing divert resources
 type DivertManager interface {
@@ -42,62 +57,56 @@ type DivertManager interface {
 
 // Driver implements the gateway-api divert driver
 type Driver struct {
-	client        kubernetes.Interface
-	cache         *cache
 	name          string
 	namespace     string
 	divert        model.DivertDeploy
 	divertManager DivertManager
+	readyTimeout  time.Duration
+	readyInterval time.Duration
 }
 
-func New(divert *model.DivertDeploy, name, namespace string, c kubernetes.Interface, divertManager DivertManager) *Driver {
+// New returns the gateway-api divert driver. divertManager is nil when the Okteto instance doesn't have the divert
+// resources: Deploy then fails with ErrDivertNotSupported
+func New(divert *model.DivertDeploy, name, namespace string, divertManager DivertManager) *Driver {
 	return &Driver{
 		name:          name,
 		namespace:     namespace,
 		divert:        *divert,
-		client:        c,
 		divertManager: divertManager,
+		readyTimeout:  readyTimeout,
+		readyInterval: readyInterval,
 	}
 }
 
 func (d *Driver) Deploy(ctx context.Context) error {
-	oktetoLog.Spinner(fmt.Sprintf("Diverting namespace %s...", d.divert.Namespace))
+	if d.divertManager == nil {
+		return ErrDivertNotSupported
+	}
+
+	oktetoLog.Spinner(fmt.Sprintf("Diverting to namespace %s...", d.namespace))
 	oktetoLog.StartSpinner()
 	defer oktetoLog.StopSpinner()
-	if err := d.initCache(ctx); err != nil {
+	existing, err := d.divertManager.List(ctx, d.namespace)
+	if err != nil {
 		return err
 	}
 
-	if err := d.deployDivertResources(ctx); err != nil {
+	diverts := d.divertResources()
+	if err := d.deployDivertResources(ctx, diverts); err != nil {
 		return err
 	}
 
-	if err := d.deleteOrphanDiverts(ctx); err != nil {
+	if err := d.deleteOrphanDiverts(ctx, existing, diverts); err != nil {
 		return fmt.Errorf("error deleting orphan divert resources: %w", err)
 	}
 
-	for name := range d.cache.divertIngresses {
-		// Ingresses of the shared namespace are not created in the developer namespace, only the ones
-		// deployed there are diverted
-		in, ok := d.cache.developerIngresses[name]
-		if !ok {
-			continue
-		}
+	if err := d.waitUntilApplied(ctx, diverts); err != nil {
+		return err
+	}
 
-		select {
-		case <-ctx.Done():
-			oktetoLog.Infof("deployDivert context cancelled")
-			return ctx.Err()
-		default:
-			oktetoLog.Spinner(fmt.Sprintf("Diverting ingress %s/%s...", in.Namespace, in.Name))
-			oktetoLog.StartSpinner()
-			defer oktetoLog.StopSpinner()
-			if err := d.divertIngress(ctx, in); err != nil {
-				return err
-			}
-			oktetoLog.StopSpinner()
-			oktetoLog.Success("Ingress '%s/%s' successfully diverted", in.Namespace, in.Name)
-		}
+	oktetoLog.StopSpinner()
+	for _, div := range diverts {
+		oktetoLog.Success("%s successfully diverted", describe(div))
 	}
 	return nil
 }
@@ -105,29 +114,40 @@ func (d *Driver) Deploy(ctx context.Context) error {
 // Destroy implements the interface divert.Driver
 // nolint:unparam
 func (d *Driver) Destroy(_ context.Context) error {
-	oktetoLog.Success("Divert from '%s' successfully destroyed", d.divert.Namespace)
+	oktetoLog.Success("Divert from '%s' successfully destroyed", strings.Join(d.divert.SharedNamespaces(), ", "))
 	return nil
 }
 
 func (d *Driver) UpdatePod(pod apiv1.PodSpec) apiv1.PodSpec {
+	sharedNamespaces := d.divert.SharedNamespaces()
+
 	if pod.DNSConfig == nil {
 		pod.DNSConfig = &apiv1.PodDNSConfig{}
 	}
 	if pod.DNSConfig.Searches == nil {
 		pod.DNSConfig.Searches = []string{}
 	}
-	searches := []string{fmt.Sprintf("%s.svc.cluster.local", d.divert.Namespace)}
+	searches := make([]string, 0, len(sharedNamespaces)+len(pod.DNSConfig.Searches))
+	for _, sharedNamespace := range sharedNamespaces {
+		searches = append(searches, fmt.Sprintf("%s.svc.cluster.local", sharedNamespace))
+	}
 	searches = append(searches, pod.DNSConfig.Searches...)
 	pod.DNSConfig.Searches = searches
 
+	// The environment variable holds a single namespace: the first one that is declared
+	sharedNamespace := ""
+	if len(sharedNamespaces) > 0 {
+		sharedNamespace = sharedNamespaces[0]
+	}
+
 	// Add or update environment variables for all containers
 	for i := range pod.InitContainers {
-		updateEnvVar(&pod.InitContainers[i].Env, constants.OktetoSharedEnvironmentEnvVar, d.divert.Namespace)
+		updateEnvVar(&pod.InitContainers[i].Env, constants.OktetoSharedEnvironmentEnvVar, sharedNamespace)
 		updateEnvVar(&pod.InitContainers[i].Env, constants.OktetoDivertedEnvironmentEnvVar, d.namespace)
 	}
 
 	for i := range pod.Containers {
-		updateEnvVar(&pod.Containers[i].Env, constants.OktetoSharedEnvironmentEnvVar, d.divert.Namespace)
+		updateEnvVar(&pod.Containers[i].Env, constants.OktetoSharedEnvironmentEnvVar, sharedNamespace)
 		updateEnvVar(&pod.Containers[i].Env, constants.OktetoDivertedEnvironmentEnvVar, d.namespace)
 	}
 
@@ -150,50 +170,83 @@ func updateEnvVar(envVars *[]apiv1.EnvVar, name, value string) {
 	})
 }
 
-func (d *Driver) deployDivertResources(ctx context.Context) error {
-	for _, svc := range d.cache.developerServices {
+// divertResources returns the divert resources of the services and the hosts to divert, in the order they are
+// declared. The ones of the developer namespace itself are skipped: there is nothing to divert from it
+func (d *Driver) divertResources() []*k8s.Divert {
+	result := make([]*k8s.Divert, 0, len(d.divert.Services)+len(d.divert.Hosts))
+	for _, svc := range d.divert.Services {
+		if svc.Namespace == d.namespace {
+			continue
+		}
+		result = append(result, d.newDivert(svc.Name, k8s.DivertSpec{
+			Service:         svc.Name,
+			SharedNamespace: svc.Namespace,
+			DivertKey:       d.namespace,
+		}))
+	}
+	for _, host := range d.divert.Hosts {
+		if host.Namespace == d.namespace {
+			continue
+		}
+		result = append(result, d.newDivert(fmt.Sprintf("%s-%s", hostDivertInfix, host.HTTPRoute), k8s.DivertSpec{
+			HTTPRoute:       host.HTTPRoute,
+			SharedNamespace: host.Namespace,
+			DivertKey:       d.namespace,
+		}))
+	}
+	return result
+}
+
+func (d *Driver) newDivert(suffix string, spec k8s.DivertSpec) *k8s.Divert {
+	name := fmt.Sprintf("%s-%s", format.ResourceK8sMetaString(d.name), suffix)
+	if len(name) > divertCRDMaxLength {
+		name = name[:divertCRDMaxLength]
+		name = strings.TrimSuffix(name, "-")
+	}
+	return &k8s.Divert{
+		TypeMeta: metav1.TypeMeta{
+			Kind:       k8s.DivertKind,
+			APIVersion: fmt.Sprintf("%s/%s", k8s.GroupName, k8s.GroupVersion),
+		},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: d.namespace,
+			Labels: map[string]string{
+				model.DeployedByLabel: format.ResourceK8sMetaString(d.name),
+			},
+		},
+		Spec: spec,
+	}
+}
+
+// describe returns what a divert resource diverts, to be shown to the user
+func describe(div *k8s.Divert) string {
+	if div.IsHost() {
+		return fmt.Sprintf("Host of the HTTPRoute '%s/%s'", div.Spec.SharedNamespace, div.Spec.HTTPRoute)
+	}
+	return fmt.Sprintf("Service '%s/%s'", div.Spec.SharedNamespace, div.Spec.Service)
+}
+
+func (d *Driver) deployDivertResources(ctx context.Context, diverts []*k8s.Divert) error {
+	for _, div := range diverts {
 		select {
 		case <-ctx.Done():
 			oktetoLog.Infof("deployDivert context cancelled")
 			return ctx.Err()
 		default:
-			// If the service has the divert namespace annotation, we don't have to create or update
-			// the divert resource as they are just a copy from the base namespace
-			if svc.Annotations[model.OktetoDivertedNamespaceAnnotation] != "" {
-				continue
-			}
-
-			name := fmt.Sprintf("%s-%s", format.ResourceK8sMetaString(d.name), svc.Name)
-			if len(name) > divertCRDMaxLength {
-				name = name[:divertCRDMaxLength]
-				name = strings.TrimSuffix(name, "-")
-			}
-			div := &k8s.Divert{
-				TypeMeta: metav1.TypeMeta{
-					Kind:       k8s.DivertKind,
-					APIVersion: fmt.Sprintf("%s/%s", k8s.GroupName, k8s.GroupVersion),
-				},
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      name,
-					Namespace: d.namespace,
-					Labels: map[string]string{
-						model.DeployedByLabel: format.ResourceK8sMetaString(d.name),
-					},
-				},
-				Spec: k8s.DivertSpec{
-					Service:         svc.Name,
-					SharedNamespace: d.divert.Namespace,
-					DivertKey:       d.namespace,
-				},
-			}
-
 			// As divert resources are created or updated only here, and they are scoped to the developer namespace
 			// we don't handle a conflict error to retry the change. If that situation changes, we should add
 			// a retry mechanism to handle conflicts.
-			oktetoLog.Debugf("creating or updating divert resource for service '%s/%s'", svc.Namespace, svc.Name)
+			oktetoLog.Debugf("creating or updating divert resource '%s/%s'", div.Namespace, div.Name)
 			if err := d.divertManager.CreateOrUpdate(ctx, div); err != nil {
 				oktetoLog.Infof("error creating or updating divert resource '%s/%s': %s", div.Namespace, div.Name, err)
-				return fmt.Errorf("error diverting service %s/%s: %w", svc.Namespace, svc.Name, err)
+				if isHostDivertNotSupported(div, err) {
+					return fmt.Errorf("error diverting host %s/%s: your Okteto instance doesn't support 'deploy.divert.hosts' with HTTPRoutes, upgrade it to a version that supports it and make sure the Okteto CRDs of the cluster are up to date: %w", div.Spec.SharedNamespace, div.Spec.HTTPRoute, err)
+				}
+				if div.IsHost() {
+					return fmt.Errorf("error diverting host %s/%s: %w", div.Spec.SharedNamespace, div.Spec.HTTPRoute, err)
+				}
+				return fmt.Errorf("error diverting service %s/%s: %w", div.Spec.SharedNamespace, div.Spec.Service, err)
 			}
 			oktetoLog.Debugf("Divert resource '%s/%s' created or updated", div.Namespace, div.Name)
 		}
@@ -202,11 +255,103 @@ func (d *Driver) deployDivertResources(ctx context.Context) error {
 	return nil
 }
 
-// deleteOrphanDiverts checks for divert resources that are not associated with any developer service, and deletes them.
-func (d *Driver) deleteOrphanDiverts(ctx context.Context) error {
+// waitUntilApplied waits for the Okteto instance to report that it applied the given divert resources, and fails
+// with its reason if it rejected one, like the divert of a service that its owner didn't share. The Okteto instances
+// that don't report the status of the divert resources apply them silently: after readyTimeout, the divert resources
+// without a status are taken as applied.
+func (d *Driver) waitUntilApplied(ctx context.Context, diverts []*k8s.Divert) error {
+	if len(diverts) == 0 {
+		return nil
+	}
+
+	timeout := time.NewTimer(d.readyTimeout)
+	defer timeout.Stop()
+	ticker := time.NewTicker(d.readyInterval)
+	defer ticker.Stop()
+	for {
+		existing, err := d.divertManager.List(ctx, d.namespace)
+		if err != nil {
+			return err
+		}
+		pending, err := checkApplied(diverts, existing)
+		if err != nil {
+			return err
+		}
+		if !pending {
+			return nil
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timeout.C:
+			oktetoLog.Infof("the status of the divert resources was not reported after %s, continuing", d.readyTimeout)
+			return nil
+		case <-ticker.C:
+		}
+	}
+}
+
+// checkApplied looks for the status of the declared divert resources in the existing ones. It returns an error if
+// one was rejected, and whether the status of any of them is still unknown
+func checkApplied(declared, existing []*k8s.Divert) (bool, error) {
+	byName := make(map[string]*k8s.Divert, len(existing))
+	for _, div := range existing {
+		byName[div.Name] = div
+	}
+
+	pending := false
+	for _, div := range declared {
+		ready := readyCondition(byName[div.Name])
+		if ready == nil {
+			pending = true
+			continue
+		}
+		if ready.Status == metav1.ConditionFalse {
+			if div.IsHost() {
+				return false, fmt.Errorf("error diverting host %s/%s: %s", div.Spec.SharedNamespace, div.Spec.HTTPRoute, ready.Message)
+			}
+			return false, fmt.Errorf("error diverting service %s/%s: %s", div.Spec.SharedNamespace, div.Spec.Service, ready.Message)
+		}
+	}
+	return pending, nil
+}
+
+// readyCondition returns the Ready condition of a divert resource, or nil if the Okteto instance didn't report it for
+// its current spec yet
+func readyCondition(div *k8s.Divert) *metav1.Condition {
+	if div == nil {
+		return nil
+	}
+	for i := range div.Status.Conditions {
+		condition := &div.Status.Conditions[i]
+		if condition.Type == k8s.ReadyCondition && condition.ObservedGeneration == div.Generation {
+			return condition
+		}
+	}
+	return nil
+}
+
+// isHostDivertNotSupported returns true if the divert resource of a host was rejected because the Divert CRD of the
+// cluster doesn't know about hosts yet: it drops the HTTPRoute and requires the service
+func isHostDivertNotSupported(div *k8s.Divert, err error) bool {
+	return div.IsHost() && k8sErrors.IsInvalid(err) && strings.Contains(err.Error(), "spec.service")
+}
+
+// deleteOrphanDiverts deletes, from the existing divert resources of the namespace, the ones created by this
+// deployment that are no longer declared. The divert resources of other deployments of the namespace are not touched.
+func (d *Driver) deleteOrphanDiverts(ctx context.Context, existing, diverts []*k8s.Divert) error {
+	declared := make(map[string]bool, len(diverts))
+	for _, div := range diverts {
+		declared[div.Name] = true
+	}
+
 	divertToDelete := make([]string, 0)
-	for _, div := range d.cache.divertResources {
-		if _, ok := d.cache.developerServices[div.Spec.Service]; ok {
+	for _, div := range existing {
+		if div.Labels[model.DeployedByLabel] != format.ResourceK8sMetaString(d.name) {
+			continue
+		}
+		if declared[div.Name] {
 			continue
 		}
 
