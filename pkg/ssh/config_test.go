@@ -20,6 +20,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 var (
@@ -87,4 +89,95 @@ func TestParseAndWriteTo(t *testing.T) {
 		t.Errorf("input output mismatch")
 	}
 
+}
+
+func TestParse_EmptyAndGlobalOnlyConfigsDoNotAppendEmptyParam(t *testing.T) {
+	tt := []struct {
+		name            string
+		input           string
+		expectedGlobals int
+		expectedOutput  string
+	}{
+		{
+			name:            "empty_config",
+			input:           "",
+			expectedGlobals: 0,
+			expectedOutput:  "",
+		},
+		{
+			name:            "global_only_config",
+			input:           "ServerAliveInterval 60\n",
+			expectedGlobals: 1,
+			expectedOutput:  "ServerAliveInterval 60\n\n",
+		},
+		{
+			name:            "comments_only_config",
+			input:           "# user ssh config\n",
+			expectedGlobals: 1,
+			expectedOutput:  "\n# user ssh config\n\n",
+		},
+	}
+
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := parse(strings.NewReader(tc.input))
+			require.NoError(t, err)
+			require.Len(t, cfg.globals, tc.expectedGlobals)
+
+			buf := &bytes.Buffer{}
+			require.NoError(t, cfg.writeTo(buf))
+			require.Equal(t, tc.expectedOutput, buf.String())
+		})
+	}
+}
+
+func TestParse_CaseInsensitiveKeywords(t *testing.T) {
+	input := `host dev.okteto
+  hostname 127.0.0.1
+  port 2222
+  strictHostKeyChecking no
+`
+	cfg, err := parse(strings.NewReader(input))
+	require.NoError(t, err)
+	require.Empty(t, cfg.globals)
+	require.Len(t, cfg.hosts, 1)
+
+	h := cfg.getHost("dev.okteto")
+	require.NotNil(t, h)
+	require.Equal(t, "127.0.0.1", h.getParam(hostNameKeyword).value())
+	require.Equal(t, "2222", h.getParam(portKeyword).value())
+	require.Equal(t, "no", h.getParam(strictHostKeyCheckingKeyword).value())
+
+	idx, found := findHost(cfg, "dev.okteto")
+	require.True(t, found)
+	require.Equal(t, 0, idx)
+}
+
+func TestParse_EqualsSeparatorAndQuotedArguments(t *testing.T) {
+	input := `Host=dev.okteto
+  HostName = 127.0.0.1
+  Port=2222
+  StrictHostKeyChecking=no
+  IdentityFile "/Users/Jane Doe/.okteto/id_rsa_okteto"
+  SetEnv=FOO=bar
+`
+	cfg, err := parse(strings.NewReader(input))
+	require.NoError(t, err)
+	require.Empty(t, cfg.globals)
+	require.Len(t, cfg.hosts, 1)
+
+	h := cfg.getHost("dev.okteto")
+	require.NotNil(t, h)
+	require.Equal(t, "127.0.0.1", h.getParam(hostNameKeyword).value())
+	require.Equal(t, "2222", h.getParam(portKeyword).value())
+	require.Equal(t, "no", h.getParam(strictHostKeyCheckingKeyword).value())
+
+	idParam := h.getParam(identityFile)
+	require.NotNil(t, idParam)
+	require.Equal(t, []string{`"/Users/Jane Doe/.okteto/id_rsa_okteto"`}, idParam.args)
+	require.Equal(t, `"/Users/Jane Doe/.okteto/id_rsa_okteto"`, idParam.value())
+
+	envParam := h.getParam("SetEnv")
+	require.NotNil(t, envParam)
+	require.Equal(t, []string{"FOO=bar"}, envParam.args)
 }

@@ -108,7 +108,9 @@ func (p *param) String() string {
 		}
 	}
 
-	fmt.Fprintf(buf, "%s %s\n", p.keyword, strings.Join(p.args, " "))
+	if p.keyword != "" {
+		fmt.Fprintf(buf, "%s %s\n", p.keyword, strings.Join(p.args, " "))
+	}
 
 	return buf.String()
 
@@ -119,6 +121,51 @@ func (p *param) value() string {
 		return p.args[0]
 	}
 	return ""
+}
+
+func parseLine(line string) (string, []string) {
+	i := 0
+	for i < len(line) && line[i] != '=' && line[i] != ' ' && line[i] != '\t' {
+		i++
+	}
+	keyword := line[:i]
+	if keyword == "" {
+		return "", nil
+	}
+
+	rest := strings.TrimLeft(line[i:], " \t")
+	if strings.HasPrefix(rest, "=") {
+		rest = strings.TrimLeft(rest[1:], " \t")
+	}
+
+	if rest == "" {
+		return keyword, nil
+	}
+
+	var args []string
+	var current strings.Builder
+	inQuotes := false
+	for j := 0; j < len(rest); j++ {
+		ch := rest[j]
+		if ch == '"' {
+			inQuotes = !inQuotes
+			current.WriteByte(ch)
+			continue
+		}
+		if !inQuotes && (ch == ' ' || ch == '\t') {
+			if current.Len() > 0 {
+				args = append(args, current.String())
+				current.Reset()
+			}
+			continue
+		}
+		current.WriteByte(ch)
+	}
+	if current.Len() > 0 {
+		args = append(args, current.String())
+	}
+
+	return keyword, args
 }
 
 func parse(r io.Reader) (*sshConfig, error) {
@@ -153,19 +200,15 @@ func parse(r io.Reader) (*sshConfig, error) {
 			continue
 		}
 
-		psc := bufio.NewScanner(strings.NewReader(line))
-		psc.Split(bufio.ScanWords)
-		if !psc.Scan() {
+		keyword, args := parseLine(line)
+		if keyword == "" {
 			continue
 		}
 
-		p.keyword = psc.Text()
+		p.keyword = keyword
+		p.args = args
 
-		for psc.Scan() {
-			p.args = append(p.args, psc.Text())
-		}
-
-		if p.keyword == hostKeyword {
+		if strings.EqualFold(p.keyword, hostKeyword) {
 			global = false
 			if h != nil {
 				config.hosts = append(config.hosts, h)
@@ -187,8 +230,14 @@ func parse(r io.Reader) (*sshConfig, error) {
 
 	}
 
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+
 	if global {
-		config.globals = append(config.globals, p)
+		if p.keyword != "" || len(p.comments) > 0 {
+			config.globals = append(config.globals, p)
+		}
 	} else if h != nil {
 		config.hosts = append(config.hosts, h)
 	}
@@ -249,6 +298,7 @@ func (config *sshConfig) writeToFilepath(p string) error {
 	defer os.Remove(temp.Name())
 
 	if err := config.writeTo(temp); err != nil {
+		_ = temp.Close()
 		return err
 	}
 
@@ -285,7 +335,7 @@ func (config *sshConfig) getHost(hostname string) *host {
 
 func (h *host) getParam(keyword string) *param {
 	for _, p := range h.params {
-		if p.keyword == keyword {
+		if strings.EqualFold(p.keyword, keyword) {
 			return p
 		}
 	}
