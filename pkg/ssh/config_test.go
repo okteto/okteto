@@ -180,4 +180,32 @@ func TestParse_EqualsSeparatorAndQuotedArguments(t *testing.T) {
 	envParam := h.getParam("SetEnv")
 	require.NotNil(t, envParam)
 	require.Equal(t, []string{"FOO=bar"}, envParam.args)
+
+	// Verify quoted IdentityFile matches ssh.go's representation and round-trips cleanly.
+	var buf bytes.Buffer
+	require.NoError(t, cfg.writeTo(&buf))
+	reparsed, err := parse(&buf)
+	require.NoError(t, err)
+	reID := reparsed.getHost("dev.okteto").getParam(identityFile)
+	require.NotNil(t, reID)
+	require.Equal(t, []string{`"/Users/Jane Doe/.okteto/id_rsa_okteto"`}, reID.args)
+}
+
+func TestParseLine_IndentedAndConventional(t *testing.T) {
+	kw, args := parseLine("  HostName = 127.0.0.1  ")
+	require.Equal(t, "HostName", kw)
+	require.Equal(t, []string{"127.0.0.1"}, args)
+
+	kw, args = parseLine("\tIdentityFile \"/Users/Jane Doe/.okteto/id_rsa_okteto\"\r\n")
+	require.Equal(t, "IdentityFile", kw)
+	require.Equal(t, []string{`"/Users/Jane Doe/.okteto/id_rsa_okteto"`}, args)
+
+	input := "Host foo\n  HostName 127.0.0.1\n\tPort 2222\n  IdentityFile \"/Users/Jane Doe/.okteto/id_rsa_okteto\"\n"
+	cfg, err := parse(strings.NewReader(input))
+	require.NoError(t, err)
+	h := cfg.getHost("foo")
+	require.NotNil(t, h)
+	require.Equal(t, "127.0.0.1", h.getParam(hostNameKeyword).value())
+	require.Equal(t, "2222", h.getParam(portKeyword).value())
+	require.Equal(t, `"/Users/Jane Doe/.okteto/id_rsa_okteto"`, h.getParam(identityFile).value())
 }

@@ -124,6 +124,7 @@ func (p *param) value() string {
 }
 
 func parseLine(line string) (string, []string) {
+	line = strings.TrimSpace(line)
 	i := 0
 	for i < len(line) && line[i] != '=' && line[i] != ' ' && line[i] != '\t' {
 		i++
