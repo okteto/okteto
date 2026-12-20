@@ -280,11 +280,18 @@ func TestLoadBooleanOrDefault(t *testing.T) {
 			ExpectedResult: true,
 		},
 		{
-			Name:           "Environment variable has an invalid value",
+			Name:           "Environment variable has an invalid value with default false",
 			EnvKey:         "TEST_KEY",
 			EnvValue:       "invalid",
 			DefaultValue:   false,
 			ExpectedResult: false,
+		},
+		{
+			Name:           "Environment variable has an invalid value with default true",
+			EnvKey:         "TEST_KEY",
+			EnvValue:       "invalid",
+			DefaultValue:   true,
+			ExpectedResult: true,
 		},
 	}
 

@@ -145,8 +145,8 @@ func LoadTimeOrDefault(k string, defaultValue time.Duration) time.Duration {
 	return h
 }
 
-// LoadBooleanOrDefault loads a boolean environment variable and returns its value
-// If the variable is not defined, it returns the default value
+// LoadBooleanOrDefault loads a boolean environment variable and returns its value.
+// If the variable is not defined or has an invalid value, it returns the default value.
 func LoadBooleanOrDefault(k string, d bool) bool {
 	v := os.Getenv(k)
 	if v == "" {
@@ -156,6 +156,7 @@ func LoadBooleanOrDefault(k string, d bool) bool {
 	h, err := strconv.ParseBool(v)
 	if err != nil {
 		oktetoLog.Yellow("'%s' is not a valid value for environment variable %s", v, k)
+		return d
 	}
 
 	return h
