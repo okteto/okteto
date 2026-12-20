@@ -19,6 +19,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 
@@ -29,8 +30,9 @@ import (
 const RootSection = "__DEFAULT__"
 
 type OktetoIgnorer struct {
-	sections map[string]string
-	mu       sync.RWMutex
+	sections     map[string]string
+	sectionOrder []string
+	mu           sync.RWMutex
 }
 
 func (i *OktetoIgnorer) Get(section string) (data string) {
@@ -42,10 +44,27 @@ func (i *OktetoIgnorer) Get(section string) (data string) {
 
 // Ignore matches all the sections of the okteto file against the given file path
 func (i *OktetoIgnorer) Ignore(filePath string) (bool, error) {
+	i.mu.RLock()
 	var allSections []string
-	for section := range i.sections {
-		allSections = append(allSections, section)
+	if len(i.sectionOrder) > 0 {
+		allSections = make([]string, len(i.sectionOrder))
+		copy(allSections, i.sectionOrder)
+	} else {
+		allSections = make([]string, 0, len(i.sections))
+		for section := range i.sections {
+			allSections = append(allSections, section)
+		}
+		sort.Slice(allSections, func(a, b int) bool {
+			if allSections[a] == RootSection {
+				return true
+			}
+			if allSections[b] == RootSection {
+				return false
+			}
+			return allSections[a] < allSections[b]
+		})
 	}
+	i.mu.RUnlock()
 	rules, err := i.Rules(allSections...)
 	if err != nil {
 		return false, err
@@ -80,12 +99,16 @@ func NewOktetoIgnorer(ignorefile string) *OktetoIgnorer {
 }
 
 func newOktetoIgnorerFromReader(r io.Reader) *OktetoIgnorer {
-	sections := sectionsFromReader(r)
-	return &OktetoIgnorer{sections: sections}
+	sections, sectionOrder := sectionsFromReader(r)
+	return &OktetoIgnorer{
+		sections:     sections,
+		sectionOrder: sectionOrder,
+	}
 }
 
-func sectionsFromReader(r io.Reader) map[string]string {
+func sectionsFromReader(r io.Reader) (map[string]string, []string) {
 	sections := make(map[string]string)
+	var sectionOrder []string
 
 	current := RootSection
 	scanner := bufio.NewScanner(r)
@@ -95,10 +118,13 @@ func sectionsFromReader(r io.Reader) map[string]string {
 		if ok {
 			current = key
 		} else {
+			if _, exists := sections[current]; !exists {
+				sectionOrder = append(sectionOrder, current)
+			}
 			sections[current] += fmt.Sprintln(line)
 		}
 	}
-	return sections
+	return sections, sectionOrder
 }
 
 var sectionHeaderRegex = regexp.MustCompile(`^\[(?P<key>.*)\]$`)

@@ -15,6 +15,7 @@ package ignore
 
 import (
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -234,5 +235,101 @@ func TestOktetoIgnoreRules(t *testing.T) {
 			require.NoError(t, err)
 			assert.ElementsMatch(t, f, tc.expected)
 		})
+	}
+}
+
+func TestOktetoIgnorer_IgnorePreservesSectionOrder(t *testing.T) {
+	tt := []struct {
+		name     string
+		input    string
+		filePath string
+		expected bool
+	}{
+		{
+			name:     "negation_in_later_section_unignores_root_wildcard",
+			input:    "*\n[deploy]\n!keep.txt\n",
+			filePath: "keep.txt",
+			expected: false,
+		},
+		{
+			name:     "root_wildcard_still_ignores_non_negated_file",
+			input:    "*\n[deploy]\n!keep.txt\n",
+			filePath: "other.txt",
+			expected: true,
+		},
+		{
+			name:     "wildcard_in_later_section_overrides_earlier_negation",
+			input:    "!keep.txt\n[deploy]\n*\n",
+			filePath: "keep.txt",
+			expected: true,
+		},
+		{
+			name:     "third_section_reignores_negated_file",
+			input:    "*.log\n[deploy]\n!app.log\n[test]\napp.log\n",
+			filePath: "app.log",
+			expected: true,
+		},
+	}
+
+	for _, tc := range tt {
+		t.Run(tc.name, func(t *testing.T) {
+			ig := newOktetoIgnorerFromReader(strings.NewReader(tc.input))
+			for i := 0; i < 50; i++ {
+				ignored, err := ig.Ignore(tc.filePath)
+				require.NoError(t, err)
+				require.Equal(t, tc.expected, ignored)
+			}
+		})
+	}
+}
+
+func TestOktetoIgnorer_IgnoreFallbackOrderWithoutSectionOrder(t *testing.T) {
+	ig := &OktetoIgnorer{
+		sections: map[string]string{
+			RootSection: "*\n",
+			"deploy":    "!keep.txt\n",
+		},
+	}
+
+	for i := 0; i < 50; i++ {
+		ignored, err := ig.Ignore("keep.txt")
+		require.NoError(t, err)
+		require.False(t, ignored)
+	}
+}
+
+func TestOktetoIgnorer_IgnoreSynchronizesMapAccess(t *testing.T) {
+	ig := newOktetoIgnorerFromReader(strings.NewReader("*\n[deploy]\n!keep.txt\n"))
+
+	const (
+		readers    = 8
+		iterations = 50
+	)
+	errs := make([]error, readers*iterations)
+
+	var wg sync.WaitGroup
+	wg.Add(readers + 1)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < iterations; i++ {
+			ig.mu.Lock()
+			ig.sections["extra"] = "tmp\n"
+			delete(ig.sections, "extra")
+			ig.mu.Unlock()
+		}
+	}()
+
+	for r := 0; r < readers; r++ {
+		go func(idx int) {
+			defer wg.Done()
+			for i := 0; i < iterations; i++ {
+				_, errs[idx*iterations+i] = ig.Ignore("keep.txt")
+			}
+		}(r)
+	}
+	wg.Wait()
+
+	for _, err := range errs {
+		require.NoError(t, err)
 	}
 }
