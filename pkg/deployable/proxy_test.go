@@ -725,3 +725,59 @@ func TestRequestNamespace(t *testing.T) {
 		})
 	}
 }
+
+// A route whose headers, or the request or added headers within them, are null gets the divert header as one without
+// them
+func TestProxyHandlerDivertsVirtualServiceRoutesWithNullHeaders(t *testing.T) {
+	routes := `[{"name":"a","headers":null,"route":[{"destination":{"host":"web"}}]},{"name":"b","headers":{"request":null},"route":[{"destination":{"host":"web"}}]},{"name":"c","headers":{"request":{"add":null}},"route":[{"destination":{"host":"web"}}]},{"name":"d","route":[{"destination":{"host":"web"}}]}]`
+	divertHeaders := `{"request":{"add":{"baggage":"okteto-divert=cindy"}}}`
+	divertedRoutes := `[{"name":"a","headers":` + divertHeaders + `,"route":[{"destination":{"host":"web"}}]},{"name":"b","headers":` + divertHeaders + `,"route":[{"destination":{"host":"web"}}]},{"name":"c","headers":` + divertHeaders + `,"route":[{"destination":{"host":"web"}}]},{"name":"d","headers":` + divertHeaders + `,"route":[{"destination":{"host":"web"}}]}]`
+	virtualService := `{"apiVersion":"networking.istio.io/v1","kind":"VirtualService","metadata":{"name":"api","namespace":"cindy"},"spec":{"hosts":["api"],"http":` + routes + `}}`
+	tests := []struct {
+		name        string
+		method      string
+		path        string
+		contentType string
+		body        string
+	}{
+		{
+			name:        "create",
+			method:      http.MethodPost,
+			path:        virtualServicesTestPath,
+			contentType: "application/json",
+			body:        virtualService,
+		},
+		{
+			name:        "server-side apply",
+			method:      http.MethodPatch,
+			path:        virtualServicesTestPath + "/api",
+			contentType: "application/apply-patch+yaml",
+			body:        virtualService,
+		},
+		{
+			name:        "merge patch",
+			method:      http.MethodPatch,
+			path:        virtualServicesTestPath + "/api",
+			contentType: "application/merge-patch+json",
+			body:        `{"spec":{"http":` + routes + `}}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			driver := istio.New(&model.DivertDeploy{}, "test", "cindy", nil, nil)
+			upstream, handler := newVirtualServiceUpstream(t, driver)
+			req := newVirtualServiceRequest(tt.method, tt.path, tt.contentType, tt.body)
+			rec := httptest.NewRecorder()
+
+			handler.ServeHTTP(rec, req)
+
+			require.Equal(t, http.StatusOK, rec.Code)
+			sent := &unstructured.Unstructured{}
+			require.NoError(t, yaml.Unmarshal([]byte(upstream.body), &sent.Object))
+			sentRoutes, err := json.Marshal(sent.Object["spec"].(map[string]interface{})["http"])
+			require.NoError(t, err)
+			require.JSONEq(t, divertedRoutes, string(sentRoutes))
+		})
+	}
+}

@@ -113,10 +113,26 @@ func (d *Driver) translateDivertHost(vs *unstructured.Unstructured) (*unstructur
 	return result, nil
 }
 
-// injectDivertHeaderIntoRoute makes an HTTP route add the divert header of the developer namespace to its requests
+// injectDivertHeaderIntoRoute makes an HTTP route add the divert header of the developer namespace to its requests.
+// A null "headers", "headers.request" or "headers.request.add" is the same as a missing one, and gets the header too
 func (d *Driver) injectDivertHeaderIntoRoute(route map[string]interface{}) error {
-	value := fmt.Sprintf("%s=%s", constants.OktetoDivertHeaderName, d.namespace)
-	return unstructured.SetNestedField(route, value, "headers", "request", "add", constants.OktetoDivertBaggageHeader)
+	fields := route
+	for _, field := range []string{"headers", "request", "add"} {
+		value, found := fields[field]
+		if !found || value == nil {
+			next := map[string]interface{}{}
+			fields[field] = next
+			fields = next
+			continue
+		}
+		next, ok := value.(map[string]interface{})
+		if !ok {
+			return fmt.Errorf("the field '%s' of an HTTP route is not an object", field)
+		}
+		fields = next
+	}
+	fields[constants.OktetoDivertBaggageHeader] = fmt.Sprintf("%s=%s", constants.OktetoDivertHeaderName, d.namespace)
+	return nil
 }
 
 // qualifyDestinations adds the given namespace to the destinations of an HTTP route that are the name of a service,
