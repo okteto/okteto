@@ -122,7 +122,7 @@ func (d *Driver) UpdatePod(pod apiv1.PodSpec) apiv1.PodSpec {
 }
 
 // UpdateHTTPRoute implements the interface divert.Driver. The istio driver doesn't change HTTPRoutes
-func (*Driver) UpdateHTTPRoute(_ metav1.Object) {}
+func (*Driver) UpdateHTTPRoute(_ string, _ metav1.Object) {}
 
 // UpdateVirtualServiceRoutes makes the HTTP routes of a virtual service add the divert header of the developer
 // namespace to their requests. The header is set on the routes as they were sent, so nothing has to be parsed and

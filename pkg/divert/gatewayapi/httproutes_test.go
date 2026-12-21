@@ -75,7 +75,7 @@ func Test_UpdateHTTPRoute(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			d := &Driver{name: "test", namespace: "cindy"}
 
-			d.UpdateHTTPRoute(tt.route)
+			d.UpdateHTTPRoute("cindy", tt.route)
 
 			require.Equal(t, tt.expected, tt.route.Annotations)
 		})
@@ -91,7 +91,7 @@ func Test_UpdateHTTPRoute_SharedNamespace(t *testing.T) {
 		Hosts:    []model.DivertHost{{HTTPRoute: "web", Namespace: "staging"}},
 	}, "test", "staging", nil)
 
-	d.UpdateHTTPRoute(route)
+	d.UpdateHTTPRoute("staging", route)
 
 	require.Equal(t, map[string]string{"custom": "value"}, route.Annotations)
 }
@@ -104,7 +104,7 @@ func Test_UpdateHTTPRoute_SharedNamespaceThatDivertsFromAnotherOne(t *testing.T)
 		Services: []model.DivertService{{Name: "api", Namespace: "staging"}, {Name: "billing", Namespace: "payments"}},
 	}, "test", "staging", nil)
 
-	d.UpdateHTTPRoute(route)
+	d.UpdateHTTPRoute("staging", route)
 
 	require.Equal(t, map[string]string{model.OktetoDivertHeaderAnnotation: "staging"}, route.Annotations)
 }
@@ -120,7 +120,7 @@ func Test_UpdateHTTPRoute_Unstructured(t *testing.T) {
 	}}
 	d := &Driver{name: "test", namespace: "cindy"}
 
-	d.UpdateHTTPRoute(route)
+	d.UpdateHTTPRoute("cindy", route)
 
 	require.Equal(t, map[string]string{"custom": "value", model.OktetoDivertHeaderAnnotation: "cindy"}, route.GetAnnotations())
 }
@@ -136,7 +136,7 @@ func Test_UpdateHTTPRoute_UnstructuredManagedByDivertController(t *testing.T) {
 	}}
 	d := &Driver{name: "test", namespace: "cindy"}
 
-	d.UpdateHTTPRoute(route)
+	d.UpdateHTTPRoute("cindy", route)
 
 	require.Empty(t, route.GetAnnotations())
 }
@@ -178,4 +178,37 @@ func Test_isManagedByDivertController(t *testing.T) {
 			require.Equal(t, tt.expected, isManagedByDivertController(tt.route))
 		})
 	}
+}
+
+// An HTTPRoute of another namespace doesn't get the annotation: its requests are not only the ones of the developer
+func Test_UpdateHTTPRoute_AnotherNamespace(t *testing.T) {
+	route := &gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Name: "web", Annotations: map[string]string{"custom": "value"}}}
+	d := &Driver{name: "test", namespace: "cindy"}
+
+	d.UpdateHTTPRoute("staging", route)
+
+	require.Equal(t, map[string]string{"custom": "value"}, route.Annotations)
+}
+
+// Without the namespace it is deployed to, the namespace of the HTTPRoute is used
+func Test_UpdateHTTPRoute_NamespaceOfTheHTTPRoute(t *testing.T) {
+	other := &gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "staging"}}
+	own := &gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "cindy"}}
+	d := &Driver{name: "test", namespace: "cindy"}
+
+	d.UpdateHTTPRoute("", other)
+	d.UpdateHTTPRoute("", own)
+
+	require.Empty(t, other.Annotations)
+	require.Equal(t, map[string]string{model.OktetoDivertHeaderAnnotation: "cindy"}, own.Annotations)
+}
+
+// An HTTPRoute without namespace is deployed to the developer namespace
+func Test_UpdateHTTPRoute_WithoutNamespace(t *testing.T) {
+	route := &gatewayv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Name: "web"}}
+	d := &Driver{name: "test", namespace: "cindy"}
+
+	d.UpdateHTTPRoute("", route)
+
+	require.Equal(t, map[string]string{model.OktetoDivertHeaderAnnotation: "cindy"}, route.Annotations)
 }

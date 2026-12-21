@@ -47,7 +47,7 @@ func (*fakeDivertDriver) UpdateVirtualServiceRoutes(_, _ string, routes []interf
 	return len(routes) > 0, nil
 }
 
-func (*fakeDivertDriver) UpdateHTTPRoute(route metav1.Object) {
+func (*fakeDivertDriver) UpdateHTTPRoute(_ string, route metav1.Object) {
 	route.SetAnnotations(map[string]string{"diverted": "true"})
 }
 

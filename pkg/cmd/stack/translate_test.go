@@ -41,7 +41,7 @@ type fakeDivert struct {
 	called bool
 }
 
-func (*fakeDivert) UpdateHTTPRoute(route metav1.Object) {
+func (*fakeDivert) UpdateHTTPRoute(_ string, route metav1.Object) {
 	route.SetAnnotations(map[string]string{"diverted": "true"})
 }
 

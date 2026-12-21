@@ -50,7 +50,7 @@ func (d *httpRouteDeployer) DeployComposeEndpoint(ctx context.Context, name stri
 	}
 	httpRoute := httproutes.Translate(name, endpoint, translateOptions)
 	if d.divert != nil {
-		d.divert.UpdateHTTPRoute(httpRoute)
+		d.divert.UpdateHTTPRoute(httpRoute.Namespace, httpRoute)
 	}
 	return d.client.Deploy(ctx, httpRoute)
 }
@@ -96,7 +96,7 @@ func deployK8sEndpointHTTPRoute(ctx context.Context, httpRouteName, svcName stri
 	}
 	httpRoute := httproutes.Translate(httpRouteName, endpoint, translateOptions)
 	if divert != nil {
-		divert.UpdateHTTPRoute(httpRoute)
+		divert.UpdateHTTPRoute(httpRoute.Namespace, httpRoute)
 	}
 
 	return c.Deploy(ctx, httpRoute)

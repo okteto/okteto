@@ -159,8 +159,8 @@ func (fd *fakeDivertDriver) UpdateVirtualServiceRoutes(name, namespace string, r
 	return args.Bool(0), args.Error(1)
 }
 
-func (fd *fakeDivertDriver) UpdateHTTPRoute(route metav1.Object) {
-	fd.Called(route)
+func (fd *fakeDivertDriver) UpdateHTTPRoute(namespace string, route metav1.Object) {
+	fd.Called(namespace, route)
 }
 
 type fakePipelineDestroyer struct {

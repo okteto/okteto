@@ -41,8 +41,9 @@ type Driver interface {
 	// given name and namespace, as they were sent: every field it doesn't change is kept, also the ones that no version
 	// of the Istio API that the CLI knows has. It returns whether it changed any route
 	UpdateVirtualServiceRoutes(name, namespace string, routes []interface{}) (bool, error)
-	// UpdateHTTPRoute modifies an HTTPRoute that is being deployed by the manifest with the divert section
-	UpdateHTTPRoute(route metav1.Object)
+	// UpdateHTTPRoute modifies an HTTPRoute that is being deployed by the manifest with the divert section to the given
+	// namespace
+	UpdateHTTPRoute(namespace string, route metav1.Object)
 }
 
 func New(divert *model.DivertDeploy, name, namespace string, c kubernetes.Interface, _ *io.Controller) (Driver, error) {

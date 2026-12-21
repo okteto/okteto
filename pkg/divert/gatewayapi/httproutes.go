@@ -15,6 +15,7 @@ package gatewayapi
 
 import (
 	"github.com/okteto/okteto/pkg/divert/k8s"
+	oktetoLog "github.com/okteto/okteto/pkg/log"
 	"github.com/okteto/okteto/pkg/model"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -26,8 +27,19 @@ const divertRouteLabel = "divert.okteto.com/route"
 // so the requests to its hosts carry the divert key of the developer namespace. The HTTPRoutes managed by the divert
 // controller are skipped: it is the one that decides the headers they set. So are all of them when the manifest is
 // deployed in the shared namespace itself: nothing is diverted from it, so there is no divert key to carry.
-func (d *Driver) UpdateHTTPRoute(route metav1.Object) {
+//
+// Only the HTTPRoutes of the developer namespace get it: the requests of an HTTPRoute of another namespace are not
+// only the ones of the developer. The namespace is the one the HTTPRoute is deployed to, or the one of the HTTPRoute
+// if it is empty. An HTTPRoute without namespace is deployed to the developer namespace
+func (d *Driver) UpdateHTTPRoute(namespace string, route metav1.Object) {
 	if isManagedByDivertController(route) || !d.divert.IsDivertedFrom(d.namespace) {
+		return
+	}
+	if namespace == "" {
+		namespace = route.GetNamespace()
+	}
+	if namespace != "" && namespace != d.namespace {
+		oktetoLog.Infof("the divert header annotation is not added to HTTPRoute '%s/%s': it is not in namespace '%s'", namespace, route.GetName(), d.namespace)
 		return
 	}
 

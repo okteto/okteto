@@ -42,4 +42,4 @@ func (*Driver) UpdateVirtualServiceRoutes(_, _ string, _ []interface{}) (bool, e
 	return false, nil
 }
 
-func (*Driver) UpdateHTTPRoute(_ metav1.Object) {}
+func (*Driver) UpdateHTTPRoute(_ string, _ metav1.Object) {}
