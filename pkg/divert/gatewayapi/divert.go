@@ -134,20 +134,18 @@ func (d *Driver) UpdatePod(pod apiv1.PodSpec) apiv1.PodSpec {
 	searches = append(searches, pod.DNSConfig.Searches...)
 	pod.DNSConfig.Searches = searches
 
-	// The environment variable holds a single namespace: the first one that is declared
-	sharedNamespace := ""
-	if len(sharedNamespaces) > 0 {
-		sharedNamespace = sharedNamespaces[0]
-	}
+	// The environment variable holds every namespace that is diverted from, in the order they are declared: a pod
+	// doesn't know which of the diverted services selects it
+	sharedNamespace := strings.Join(sharedNamespaces, ",")
 
 	// Add or update environment variables for all containers
 	for i := range pod.InitContainers {
-		updateEnvVar(&pod.InitContainers[i].Env, constants.OktetoSharedEnvironmentEnvVar, sharedNamespace)
+		updateEnvVar(&pod.InitContainers[i].Env, constants.OktetoOverlayEnvironmentEnvVar, sharedNamespace)
 		updateEnvVar(&pod.InitContainers[i].Env, constants.OktetoDivertedEnvironmentEnvVar, d.namespace)
 	}
 
 	for i := range pod.Containers {
-		updateEnvVar(&pod.Containers[i].Env, constants.OktetoSharedEnvironmentEnvVar, sharedNamespace)
+		updateEnvVar(&pod.Containers[i].Env, constants.OktetoOverlayEnvironmentEnvVar, sharedNamespace)
 		updateEnvVar(&pod.Containers[i].Env, constants.OktetoDivertedEnvironmentEnvVar, d.namespace)
 	}
 

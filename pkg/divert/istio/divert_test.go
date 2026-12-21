@@ -119,7 +119,7 @@ func Test_UpdatePod(t *testing.T) {
 						Name: "app",
 						Env: []apiv1.EnvVar{
 							{
-								Name:  "OKTETO_SHARED_ENVIRONMENT",
+								Name:  "OKTETO_OVERLAY_ENVIRONMENT",
 								Value: "",
 							},
 							{
@@ -147,7 +147,7 @@ func Test_UpdatePod(t *testing.T) {
 								Value: "value",
 							},
 							{
-								Name:  "OKTETO_SHARED_ENVIRONMENT",
+								Name:  "OKTETO_OVERLAY_ENVIRONMENT",
 								Value: "old-value",
 							},
 						},
@@ -164,7 +164,7 @@ func Test_UpdatePod(t *testing.T) {
 								Value: "value",
 							},
 							{
-								Name:  "OKTETO_SHARED_ENVIRONMENT",
+								Name:  "OKTETO_OVERLAY_ENVIRONMENT",
 								Value: "",
 							},
 							{
@@ -204,7 +204,7 @@ func Test_UpdatePod(t *testing.T) {
 						Name: "app1",
 						Env: []apiv1.EnvVar{
 							{
-								Name:  "OKTETO_SHARED_ENVIRONMENT",
+								Name:  "OKTETO_OVERLAY_ENVIRONMENT",
 								Value: "",
 							},
 							{
@@ -221,7 +221,7 @@ func Test_UpdatePod(t *testing.T) {
 								Value: "value",
 							},
 							{
-								Name:  "OKTETO_SHARED_ENVIRONMENT",
+								Name:  "OKTETO_OVERLAY_ENVIRONMENT",
 								Value: "",
 							},
 							{
@@ -261,7 +261,7 @@ func Test_UpdatePod(t *testing.T) {
 						Name: "app1",
 						Env: []apiv1.EnvVar{
 							{
-								Name:  "OKTETO_SHARED_ENVIRONMENT",
+								Name:  "OKTETO_OVERLAY_ENVIRONMENT",
 								Value: "",
 							},
 							{
@@ -278,7 +278,7 @@ func Test_UpdatePod(t *testing.T) {
 								Value: "value",
 							},
 							{
-								Name:  "OKTETO_SHARED_ENVIRONMENT",
+								Name:  "OKTETO_OVERLAY_ENVIRONMENT",
 								Value: "",
 							},
 							{
@@ -323,7 +323,7 @@ func Test_UpdatePod(t *testing.T) {
 						Name: "app1",
 						Env: []apiv1.EnvVar{
 							{
-								Name:  "OKTETO_SHARED_ENVIRONMENT",
+								Name:  "OKTETO_OVERLAY_ENVIRONMENT",
 								Value: "",
 							},
 							{
@@ -340,7 +340,7 @@ func Test_UpdatePod(t *testing.T) {
 								Value: "value",
 							},
 							{
-								Name:  "OKTETO_SHARED_ENVIRONMENT",
+								Name:  "OKTETO_OVERLAY_ENVIRONMENT",
 								Value: "",
 							},
 							{
@@ -355,7 +355,7 @@ func Test_UpdatePod(t *testing.T) {
 						Name: "app3",
 						Env: []apiv1.EnvVar{
 							{
-								Name:  "OKTETO_SHARED_ENVIRONMENT",
+								Name:  "OKTETO_OVERLAY_ENVIRONMENT",
 								Value: "",
 							},
 							{

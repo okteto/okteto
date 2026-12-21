@@ -195,8 +195,9 @@ const (
 	// internal routes through. It's empty when the installation doesn't publish a valid one
 	OktetoInternalAPIIPEnvVar = "OKTETO_INTERNAL_API_IP"
 
-	// OktetoSharedEnvironmentEnvVar Env variable containing the namespace of the shared environment in divert
-	OktetoSharedEnvironmentEnvVar = "OKTETO_SHARED_ENVIRONMENT"
+	// OktetoOverlayEnvironmentEnvVar Env variable containing the namespaces that divert diverts from, separated by
+	// commas
+	OktetoOverlayEnvironmentEnvVar = "OKTETO_OVERLAY_ENVIRONMENT"
 
 	// OktetoDivertedEnvironmentEnvVar Env variable containing the namespace of the diverted environment in divert
 	OktetoDivertedEnvironmentEnvVar = "OKTETO_DIVERTED_ENVIRONMENT"

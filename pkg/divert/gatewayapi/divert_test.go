@@ -150,7 +150,7 @@ func Test_UpdatePod(t *testing.T) {
 						Name: "app",
 						Env: []apiv1.EnvVar{
 							{
-								Name:  "OKTETO_SHARED_ENVIRONMENT",
+								Name:  "OKTETO_OVERLAY_ENVIRONMENT",
 								Value: "staging",
 							},
 							{
@@ -184,7 +184,7 @@ func Test_UpdatePod(t *testing.T) {
 								Value: "value",
 							},
 							{
-								Name:  "OKTETO_SHARED_ENVIRONMENT",
+								Name:  "OKTETO_OVERLAY_ENVIRONMENT",
 								Value: "old-value",
 							},
 						},
@@ -204,7 +204,7 @@ func Test_UpdatePod(t *testing.T) {
 								Value: "value",
 							},
 							{
-								Name:  "OKTETO_SHARED_ENVIRONMENT",
+								Name:  "OKTETO_OVERLAY_ENVIRONMENT",
 								Value: "staging",
 							},
 							{
@@ -250,7 +250,7 @@ func Test_UpdatePod(t *testing.T) {
 						Name: "app1",
 						Env: []apiv1.EnvVar{
 							{
-								Name:  "OKTETO_SHARED_ENVIRONMENT",
+								Name:  "OKTETO_OVERLAY_ENVIRONMENT",
 								Value: "staging",
 							},
 							{
@@ -267,7 +267,7 @@ func Test_UpdatePod(t *testing.T) {
 								Value: "value",
 							},
 							{
-								Name:  "OKTETO_SHARED_ENVIRONMENT",
+								Name:  "OKTETO_OVERLAY_ENVIRONMENT",
 								Value: "staging",
 							},
 							{
@@ -313,7 +313,7 @@ func Test_UpdatePod(t *testing.T) {
 						Name: "app1",
 						Env: []apiv1.EnvVar{
 							{
-								Name:  "OKTETO_SHARED_ENVIRONMENT",
+								Name:  "OKTETO_OVERLAY_ENVIRONMENT",
 								Value: "staging",
 							},
 							{
@@ -330,7 +330,7 @@ func Test_UpdatePod(t *testing.T) {
 								Value: "value",
 							},
 							{
-								Name:  "OKTETO_SHARED_ENVIRONMENT",
+								Name:  "OKTETO_OVERLAY_ENVIRONMENT",
 								Value: "staging",
 							},
 							{
@@ -381,7 +381,7 @@ func Test_UpdatePod(t *testing.T) {
 						Name: "app1",
 						Env: []apiv1.EnvVar{
 							{
-								Name:  "OKTETO_SHARED_ENVIRONMENT",
+								Name:  "OKTETO_OVERLAY_ENVIRONMENT",
 								Value: "staging",
 							},
 							{
@@ -398,7 +398,7 @@ func Test_UpdatePod(t *testing.T) {
 								Value: "value",
 							},
 							{
-								Name:  "OKTETO_SHARED_ENVIRONMENT",
+								Name:  "OKTETO_OVERLAY_ENVIRONMENT",
 								Value: "staging",
 							},
 							{
@@ -413,7 +413,7 @@ func Test_UpdatePod(t *testing.T) {
 						Name: "app3",
 						Env: []apiv1.EnvVar{
 							{
-								Name:  "OKTETO_SHARED_ENVIRONMENT",
+								Name:  "OKTETO_OVERLAY_ENVIRONMENT",
 								Value: "staging",
 							},
 							{
@@ -469,7 +469,7 @@ func Test_UpdatePod_SeveralSharedNamespaces(t *testing.T) {
 
 	require.Equal(t, []string{"staging.svc.cluster.local", "billing.svc.cluster.local", "web.svc.cluster.local", "existing-search"}, result.DNSConfig.Searches)
 	require.Equal(t, []apiv1.EnvVar{
-		{Name: "OKTETO_SHARED_ENVIRONMENT", Value: "staging"},
+		{Name: "OKTETO_OVERLAY_ENVIRONMENT", Value: "staging,billing,web"},
 		{Name: "OKTETO_DIVERTED_ENVIRONMENT", Value: "cindy"},
 	}, result.Containers[0].Env)
 }
@@ -487,7 +487,7 @@ func Test_UpdatePod_OnlyHosts(t *testing.T) {
 
 	require.Equal(t, []string{"staging.svc.cluster.local"}, result.DNSConfig.Searches)
 	require.Equal(t, []apiv1.EnvVar{
-		{Name: "OKTETO_SHARED_ENVIRONMENT", Value: "staging"},
+		{Name: "OKTETO_OVERLAY_ENVIRONMENT", Value: "staging"},
 		{Name: "OKTETO_DIVERTED_ENVIRONMENT", Value: "cindy"},
 	}, result.Containers[0].Env)
 }
