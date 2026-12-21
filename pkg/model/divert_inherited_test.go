@@ -46,17 +46,18 @@ func TestInheritedDivert_RoundTrip(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			envVar, err := tt.divert.InheritedEnvVar()
+			envVar, err := tt.divert.InheritedEnvVar("dev")
 			require.NoError(t, err)
 			name, value, found := strings.Cut(envVar, "=")
 			require.True(t, found)
 			require.Equal(t, constants.OktetoInheritedDivertEnvVar, name)
 			t.Setenv(name, value)
 
-			inherited, err := GetInheritedDivert()
+			inherited, namespace, err := GetInheritedDivert()
 
 			require.NoError(t, err)
 			require.Equal(t, tt.divert, inherited)
+			require.Equal(t, "dev", namespace)
 		})
 	}
 }
@@ -68,17 +69,20 @@ func TestGetInheritedDivert_None(t *testing.T) {
 	}{
 		{name: "not set", value: ""},
 		// "e30=" is the base64 of "{}"
-		{name: "empty divert", value: "e30="},
+		{name: "no divert", value: "e30="},
+		// "eyJkaXZlcnQiOnt9LCJuYW1lc3BhY2UiOiJkZXYifQ==" is the base64 of {"divert":{},"namespace":"dev"}
+		{name: "empty divert", value: "eyJkaXZlcnQiOnt9LCJuYW1lc3BhY2UiOiJkZXYifQ=="},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv(constants.OktetoInheritedDivertEnvVar, tt.value)
 
-			inherited, err := GetInheritedDivert()
+			inherited, namespace, err := GetInheritedDivert()
 
 			require.NoError(t, err)
 			require.Nil(t, inherited)
+			require.Empty(t, namespace)
 		})
 	}
 }
@@ -97,7 +101,7 @@ func TestGetInheritedDivert_Invalid(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv(constants.OktetoInheritedDivertEnvVar, tt.value)
 
-			inherited, err := GetInheritedDivert()
+			inherited, _, err := GetInheritedDivert()
 
 			require.ErrorContains(t, err, constants.OktetoInheritedDivertEnvVar)
 			require.Nil(t, inherited)

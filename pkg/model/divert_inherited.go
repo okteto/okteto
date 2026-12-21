@@ -22,32 +22,39 @@ import (
 	"github.com/okteto/okteto/pkg/constants"
 )
 
-// InheritedEnvVar returns the env var that a deploy with this divert configuration sets on the commands it runs, so
-// an "okteto deploy" among them inherits it
-func (d *DivertDeploy) InheritedEnvVar() (string, error) {
-	encoded, err := json.Marshal(d)
+// InheritedEnvVar returns the env var that a deploy with this divert configuration, in the given namespace, sets on
+// the commands it runs, so an "okteto deploy" among them in the same namespace inherits it
+func (d *DivertDeploy) InheritedEnvVar(namespace string) (string, error) {
+	encoded, err := json.Marshal(inheritedDivert{Namespace: namespace, Divert: d})
 	if err != nil {
 		return "", fmt.Errorf("error encoding the divert configuration: %w", err)
 	}
 	return fmt.Sprintf("%s=%s", constants.OktetoInheritedDivertEnvVar, base64.StdEncoding.EncodeToString(encoded)), nil
 }
 
-// GetInheritedDivert returns the divert configuration of the deploy that runs this command, or nil if there is none
-func GetInheritedDivert() (*DivertDeploy, error) {
+// inheritedDivert is the value of the env var: the divert configuration of a deploy and the namespace it deploys to
+type inheritedDivert struct {
+	Divert    *DivertDeploy `json:"divert"`
+	Namespace string        `json:"namespace"`
+}
+
+// GetInheritedDivert returns the divert configuration of the deploy that runs this command and the namespace that
+// deploy deploys to, or nil if there is none
+func GetInheritedDivert() (*DivertDeploy, string, error) {
 	value := os.Getenv(constants.OktetoInheritedDivertEnvVar)
 	if value == "" {
-		return nil, nil
+		return nil, "", nil
 	}
 	decoded, err := base64.StdEncoding.DecodeString(value)
 	if err != nil {
-		return nil, fmt.Errorf("invalid value of '%s': %w", constants.OktetoInheritedDivertEnvVar, err)
+		return nil, "", fmt.Errorf("invalid value of '%s': %w", constants.OktetoInheritedDivertEnvVar, err)
 	}
-	result := &DivertDeploy{}
-	if err := json.Unmarshal(decoded, result); err != nil {
-		return nil, fmt.Errorf("invalid value of '%s': %w", constants.OktetoInheritedDivertEnvVar, err)
+	result := inheritedDivert{}
+	if err := json.Unmarshal(decoded, &result); err != nil {
+		return nil, "", fmt.Errorf("invalid value of '%s': %w", constants.OktetoInheritedDivertEnvVar, err)
 	}
-	if result.IsEmpty() {
-		return nil, nil
+	if result.Divert.IsEmpty() {
+		return nil, "", nil
 	}
-	return result, nil
+	return result.Divert, result.Namespace, nil
 }

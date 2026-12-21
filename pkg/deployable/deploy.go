@@ -248,8 +248,9 @@ func (r *DeployRunner) RunDeploy(ctx context.Context, params DeployParameters) e
 	defer r.CleanUp(ctx, nil)
 
 	if !params.Deployable.Divert.IsEmpty() {
-		// The okteto deploys run by the commands inherit the divert configuration, if their manifests have none
-		inheritedDivert, err := params.Deployable.Divert.InheritedEnvVar()
+		// The okteto deploys run by the commands in this namespace inherit the divert configuration, if their
+		// manifests have none
+		inheritedDivert, err := params.Deployable.Divert.InheritedEnvVar(okteto.GetContext().Namespace)
 		if err != nil {
 			return err
 		}

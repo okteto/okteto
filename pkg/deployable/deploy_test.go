@@ -838,7 +838,7 @@ func TestRunDeployPassesTheDivertConfigurationToTheCommands(t *testing.T) {
 		Driver:   constants.OktetoDivertGatewayAPIDriver,
 		Services: []model.DivertService{{Name: "api", Namespace: "staging"}},
 	}
-	expected, err := divertConfig.InheritedEnvVar()
+	expected, err := divertConfig.InheritedEnvVar("test")
 	require.NoError(t, err)
 
 	err = r.RunDeploy(context.Background(), DeployParameters{

@@ -872,14 +872,16 @@ func resolveIsRedeploy(ctx context.Context, name, namespace string, c kubernetes
 	return pipeline.IsDeployed(ctx, name, namespace, c)
 }
 
-// deployDependencies deploys the dependencies of the manifest following their depends_on graph, and prints their
-// output under the dependencies stage. It returns when the dependencies the deploy waits for have been deployed
-// and the rest have been scheduled, or after a failure once the running ones have finished
 // setDivert leaves the manifest with the divert configuration to deploy: none with the flag that ignores it, its
 // own or, if it has none, the one of the deploy that runs this one
 func setDivert(deployOptions *Options) error {
 	if !deployOptions.NoDivert {
 		return inheritDivert(deployOptions)
+	}
+	// The commands get the env of this process: without it, the okteto deploys they run don't inherit the divert
+	// of the deploy that runs this one either
+	if err := os.Unsetenv(constants.OktetoInheritedDivertEnvVar); err != nil {
+		return fmt.Errorf("error unsetting '%s': %w", constants.OktetoInheritedDivertEnvVar, err)
 	}
 	if deployOptions.Manifest.Deploy != nil && deployOptions.Manifest.Deploy.Divert != nil {
 		oktetoLog.Infof("ignoring the divert section of the manifest")
@@ -889,8 +891,9 @@ func setDivert(deployOptions *Options) error {
 }
 
 // inheritDivert sets, on a manifest without divert configuration, the one of the deploy that runs this deploy in its
-// commands, if any. The resources this deploy creates are then modified for divert as the ones of that deploy are,
-// which lets a manifest with only the divert configuration deploy the manifest of the application
+// commands, if any, and if both deploy to the same namespace. The resources this deploy creates are then modified for
+// divert as the ones of that deploy are, which lets a manifest with only the divert configuration deploy the manifest
+// of the application. In another namespace, the inherited divert is ignored: no Divert resources are created for it
 func inheritDivert(deployOptions *Options) error {
 	if !env.LoadBoolean(constants.OktetoWithinDeployCommandContextEnvVar) {
 		return nil
@@ -898,11 +901,15 @@ func inheritDivert(deployOptions *Options) error {
 	if deployOptions.Manifest.Deploy == nil || deployOptions.Manifest.Deploy.Divert != nil {
 		return nil
 	}
-	inherited, err := model.GetInheritedDivert()
+	inherited, namespace, err := model.GetInheritedDivert()
 	if err != nil {
 		return err
 	}
 	if inherited == nil {
+		return nil
+	}
+	if current := okteto.GetContext().Namespace; namespace != current {
+		oktetoLog.Infof("ignoring the divert configuration of the deploy running this one: it deploys to namespace '%s', not '%s'", namespace, current)
 		return nil
 	}
 	oktetoLog.Infof("inheriting the divert configuration of the deploy running this one")
@@ -911,6 +918,9 @@ func inheritDivert(deployOptions *Options) error {
 	return nil
 }
 
+// deployDependencies deploys the dependencies of the manifest following their depends_on graph, and prints their
+// output under the dependencies stage. It returns when the dependencies the deploy waits for have been deployed
+// and the rest have been scheduled, or after a failure once the running ones have finished
 func (dc *Command) deployDependencies(ctx context.Context, deployOptions *Options) error {
 	section := deployOptions.Manifest.Dependencies
 	if len(section) == 0 {

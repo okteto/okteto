@@ -14,19 +14,38 @@
 package deploy
 
 import (
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/okteto/okteto/pkg/constants"
 	"github.com/okteto/okteto/pkg/model"
+	"github.com/okteto/okteto/pkg/okteto"
 	"github.com/stretchr/testify/require"
 )
 
-// setInheritedDivert sets the env of a deploy run by the commands of a deploy with the given divert configuration
+// setInheritedDivert sets the env of a deploy run by the commands of a deploy with the given divert configuration,
+// both in the namespace of the current context, "test"
 func setInheritedDivert(t *testing.T, divert *model.DivertDeploy) {
 	t.Helper()
 
-	envVar, err := divert.InheritedEnvVar()
+	setInheritedDivertFromNamespace(t, divert, "test")
+}
+
+// setInheritedDivertFromNamespace sets the env of a deploy, in the namespace "test" of the current context, run by
+// the commands of a deploy in the given namespace with the given divert configuration
+func setInheritedDivertFromNamespace(t *testing.T, divert *model.DivertDeploy, namespace string) {
+	t.Helper()
+
+	originalStore := okteto.CurrentStore
+	t.Cleanup(func() {
+		okteto.CurrentStore = originalStore
+	})
+	okteto.CurrentStore = &okteto.ContextStore{
+		CurrentContext: "test",
+		Contexts:       map[string]*okteto.Context{"test": {Name: "test", Namespace: "test"}},
+	}
+	envVar, err := divert.InheritedEnvVar(namespace)
 	require.NoError(t, err)
 	name, value, _ := strings.Cut(envVar, "=")
 	t.Setenv(name, value)
@@ -63,6 +82,22 @@ func TestInheritDivert_ManifestWithDivertKeepsItsOwn(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Same(t, own, opts.Manifest.Deploy.Divert)
+	require.False(t, opts.inheritedDivert)
+}
+
+// A deploy to another namespace, like "okteto deploy -n other", doesn't inherit the divert: the deploy that runs it
+// creates no Divert resources for that namespace
+func TestInheritDivert_AnotherNamespaceDoesNotInherit(t *testing.T) {
+	setInheritedDivertFromNamespace(t, &model.DivertDeploy{
+		Driver:   constants.OktetoDivertGatewayAPIDriver,
+		Services: []model.DivertService{{Name: "api", Namespace: "staging"}},
+	}, "other")
+	opts := &Options{Manifest: &model.Manifest{Deploy: &model.DeployInfo{}}}
+
+	err := inheritDivert(opts)
+
+	require.NoError(t, err)
+	require.Nil(t, opts.Manifest.Deploy.Divert)
 	require.False(t, opts.inheritedDivert)
 }
 
@@ -157,4 +192,20 @@ func TestSetDivert_InheritsByDefault(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, inherited, opts.Manifest.Deploy.Divert)
 	require.True(t, opts.inheritedDivert)
+}
+
+// The okteto deploys run by the commands of a deploy with --no-divert don't inherit the divert of the deploy that runs
+// it either
+func TestSetDivert_NoDivertUnsetsTheInheritedDivert(t *testing.T) {
+	setInheritedDivert(t, &model.DivertDeploy{
+		Driver:   constants.OktetoDivertGatewayAPIDriver,
+		Services: []model.DivertService{{Name: "api", Namespace: "staging"}},
+	})
+	opts := &Options{NoDivert: true, Manifest: &model.Manifest{Deploy: &model.DeployInfo{}}}
+
+	err := setDivert(opts)
+
+	require.NoError(t, err)
+	_, isSet := os.LookupEnv(constants.OktetoInheritedDivertEnvVar)
+	require.False(t, isSet)
 }
