@@ -155,8 +155,8 @@ func (fd *fakeDivertDriver) UpdatePod(spec v1.PodSpec) v1.PodSpec {
 
 }
 
-func (fd *fakeDivertDriver) UpdateVirtualServiceRoutes(routes []interface{}) (bool, error) {
-	args := fd.Called(routes...)
+func (fd *fakeDivertDriver) UpdateVirtualServiceRoutes(name, namespace string, routes []interface{}) (bool, error) {
+	args := fd.Called(name, namespace, routes)
 	return args.Bool(0), args.Error(1)
 }
 

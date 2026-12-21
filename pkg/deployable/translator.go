@@ -47,13 +47,14 @@ func newTranslator(name string, divertDriver divert.Driver) *Translator {
 	}
 }
 
-// Modify modifies the runtime.Object by adding labels and applying transformations
-func (t *Translator) Modify(obj runtime.Object) error {
-	return t.modifyObject(obj)
+// Modify modifies the runtime.Object by adding labels and applying transformations. The namespace is the one of the
+// request that sends it, which is empty for the resources that are not namespaced
+func (t *Translator) Modify(obj runtime.Object, namespace string) error {
+	return t.modifyObject(obj, namespace)
 }
 
 // modifyObject modifies the runtime.Object by adding labels and applying transformations
-func (t *Translator) modifyObject(obj runtime.Object) error {
+func (t *Translator) modifyObject(obj runtime.Object, namespace string) error {
 	// Add metadata labels
 	if err := t.addMetadataLabels(obj); err != nil {
 		return err
@@ -81,15 +82,17 @@ func (t *Translator) modifyObject(obj runtime.Object) error {
 		// Custom resources are not in the scheme, so they are decoded as unstructured objects
 		gvk := o.GroupVersionKind()
 		if gvk.Group == istioNetworkingGroup && gvk.Kind == virtualServiceKind {
-			return t.modifyVirtualService(o)
+			return t.modifyVirtualService(o, namespace)
 		}
 	}
 
 	return nil
 }
 
-// modifyVirtualService applies the divert transformations to the HTTP routes of a virtual service
-func (t *Translator) modifyVirtualService(obj *unstructured.Unstructured) error {
+// modifyVirtualService applies the divert transformations to the HTTP routes of a virtual service of the given
+// namespace. The namespace of the request is the one the cluster writes it to; the one of the object is used if the
+// request has none
+func (t *Translator) modifyVirtualService(obj *unstructured.Unstructured, namespace string) error {
 	if t.divertDriver == nil {
 		return nil
 	}
@@ -99,7 +102,10 @@ func (t *Translator) modifyVirtualService(obj *unstructured.Unstructured) error 
 		oktetoLog.Infof("skipping the divert of virtual service '%s': it has no valid HTTP routes", obj.GetName())
 		return nil
 	}
-	changed, err := t.divertDriver.UpdateVirtualServiceRoutes(routes)
+	if namespace == "" {
+		namespace = obj.GetNamespace()
+	}
+	changed, err := t.divertDriver.UpdateVirtualServiceRoutes(obj.GetName(), namespace, routes)
 	if err != nil {
 		return err
 	}
@@ -111,8 +117,9 @@ func (t *Translator) modifyVirtualService(obj *unstructured.Unstructured) error 
 
 // ModifyVirtualServiceMergePatch applies the divert transformations to the HTTP routes of a JSON merge patch of a
 // virtual service, which is what a client-side apply sends to update it. A merge patch replaces the list of routes as
-// a whole, so the routes it carries would lose what was added to them when the virtual service was created
-func (t *Translator) ModifyVirtualServiceMergePatch(patch []byte) ([]byte, error) {
+// a whole, so the routes it carries would lose what was added to them when the virtual service was created. The name
+// and namespace are the ones of the virtual service that the patch updates
+func (t *Translator) ModifyVirtualServiceMergePatch(name, namespace string, patch []byte) ([]byte, error) {
 	if t.divertDriver == nil {
 		return patch, nil
 	}
@@ -132,7 +139,7 @@ func (t *Translator) ModifyVirtualServiceMergePatch(patch []byte) ([]byte, error
 		return patch, nil
 	}
 
-	changed, err := t.divertDriver.UpdateVirtualServiceRoutes(routes)
+	changed, err := t.divertDriver.UpdateVirtualServiceRoutes(name, namespace, routes)
 	if err != nil {
 		return nil, err
 	}

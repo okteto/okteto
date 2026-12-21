@@ -215,6 +215,26 @@ func isVirtualServiceMergePatch(r *http.Request) bool {
 		segments[5] == "virtualservices"
 }
 
+// requestNamespace returns the namespace of a request to a namespaced resource, or an empty string for the others:
+// /api/v1/namespaces/<namespace>/... and /apis/<group>/<version>/namespaces/<namespace>/...
+func requestNamespace(r *http.Request) string {
+	segments := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	index := 0
+	switch {
+	case len(segments) > 0 && segments[0] == "api":
+		index = 2
+	case len(segments) > 0 && segments[0] == "apis":
+		index = 3
+	default:
+		return ""
+	}
+	// The namespace must be followed by a resource: /api/v1/namespaces/<name> is the namespace itself
+	if len(segments) < index+3 || segments[index] != "namespaces" {
+		return ""
+	}
+	return segments[index+1]
+}
+
 // translateVirtualServiceMergePatch replaces the body of the merge patch of a virtual service with its translation
 func (ph *proxyHandler) translateVirtualServiceMergePatch(r *http.Request) error {
 	b, err := io.ReadAll(r.Body)
@@ -223,7 +243,9 @@ func (ph *proxyHandler) translateVirtualServiceMergePatch(r *http.Request) error
 	}
 	defer r.Body.Close()
 
-	patch, err := ph.translator.ModifyVirtualServiceMergePatch(b)
+	// /apis/networking.istio.io/<version>/namespaces/<namespace>/virtualservices/<name>
+	segments := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	patch, err := ph.translator.ModifyVirtualServiceMergePatch(segments[6], segments[4], b)
 	if err != nil {
 		return err
 	}
@@ -365,7 +387,7 @@ func (ph *proxyHandler) getProxyHandler(token string, clusterConfig *rest.Config
 			}
 
 			// Modify the object (works for both typed and unstructured objects)
-			if err := ph.translator.Modify(obj); err != nil {
+			if err := ph.translator.Modify(obj, requestNamespace(r)); err != nil {
 				oktetoLog.Info(err)
 				rw.WriteHeader(http.StatusInternalServerError)
 				return

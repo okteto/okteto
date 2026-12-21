@@ -38,7 +38,7 @@ func (*fakeDivertDriver) UpdatePod(podSpec apiv1.PodSpec) apiv1.PodSpec {
 }
 
 // UpdateVirtualServiceRoutes sets a header on every HTTP route
-func (*fakeDivertDriver) UpdateVirtualServiceRoutes(routes []interface{}) (bool, error) {
+func (*fakeDivertDriver) UpdateVirtualServiceRoutes(_, _ string, routes []interface{}) (bool, error) {
 	for _, route := range routes {
 		route.(map[string]interface{})["headers"] = map[string]interface{}{
 			"request": map[string]interface{}{"add": map[string]interface{}{"x-diverted": "true"}},
@@ -80,7 +80,7 @@ func TestTranslatorModifyDeployment(t *testing.T) {
 	}
 
 	translator := newTranslator("test-deployer", &fakeDivertDriver{})
-	err := translator.Modify(deployment)
+	err := translator.Modify(deployment, "cindy")
 	require.NoError(t, err)
 
 	// Verify labels were added
@@ -118,7 +118,7 @@ func TestTranslatorModifyStatefulSet(t *testing.T) {
 	}
 
 	translator := newTranslator("test-deployer", &fakeDivertDriver{})
-	err := translator.Modify(sts)
+	err := translator.Modify(sts, "cindy")
 	require.NoError(t, err)
 
 	// Verify labels were added
@@ -147,7 +147,7 @@ func TestTranslatorModifyJob(t *testing.T) {
 	}
 
 	translator := newTranslator("test-deployer", &fakeDivertDriver{})
-	err := translator.Modify(job)
+	err := translator.Modify(job, "cindy")
 	require.NoError(t, err)
 
 	// Verify labels were added
@@ -181,7 +181,7 @@ func TestTranslatorModifyCronJob(t *testing.T) {
 	}
 
 	translator := newTranslator("test-deployer", &fakeDivertDriver{})
-	err := translator.Modify(cronJob)
+	err := translator.Modify(cronJob, "cindy")
 	require.NoError(t, err)
 
 	// Verify labels were added
@@ -210,7 +210,7 @@ func TestTranslatorModifyDaemonSet(t *testing.T) {
 	}
 
 	translator := newTranslator("test-deployer", nil)
-	err := translator.Modify(ds)
+	err := translator.Modify(ds, "cindy")
 	require.NoError(t, err)
 
 	// Verify labels were added
@@ -235,7 +235,7 @@ func TestTranslatorModifyReplicaSet(t *testing.T) {
 	}
 
 	translator := newTranslator("test-deployer", nil)
-	err := translator.Modify(rs)
+	err := translator.Modify(rs, "cindy")
 	require.NoError(t, err)
 
 	// Verify labels were added
@@ -260,7 +260,7 @@ func TestTranslatorModifyReplicationController(t *testing.T) {
 	}
 
 	translator := newTranslator("test-deployer", nil)
-	err := translator.Modify(rc)
+	err := translator.Modify(rc, "cindy")
 	require.NoError(t, err)
 
 	// Verify labels were added
@@ -281,7 +281,7 @@ func TestTranslatorModifyPod(t *testing.T) {
 	}
 
 	translator := newTranslator("test-deployer", nil)
-	err := translator.Modify(pod)
+	err := translator.Modify(pod, "cindy")
 	require.NoError(t, err)
 
 	// Verify labels and annotations were added
@@ -306,7 +306,7 @@ func TestTranslatorWithoutDivertDriver(t *testing.T) {
 	}
 
 	translator := newTranslator("test-deployer", nil)
-	err := translator.Modify(deployment)
+	err := translator.Modify(deployment, "cindy")
 	require.NoError(t, err)
 
 	// Verify labels were added
@@ -343,7 +343,7 @@ func TestTranslatorModifyUnstructured(t *testing.T) {
 	}
 
 	translator := newTranslator("test-deployer", nil)
-	err := translator.Modify(unstructuredObj)
+	err := translator.Modify(unstructuredObj, "cindy")
 	require.NoError(t, err)
 
 	// Verify labels were added
@@ -409,7 +409,7 @@ func TestTranslatorModifyVirtualService(t *testing.T) {
 	require.NoError(t, unstructured.SetNestedSlice(expected.Object, routes, "spec", "http"))
 
 	translator := newTranslator("test-deployer", &fakeDivertDriver{})
-	err = translator.Modify(vs)
+	err = translator.Modify(vs, "cindy")
 	require.NoError(t, err)
 
 	// Every route gets the headers of the divert driver, and every other field is kept as it was, also the ones that
@@ -422,7 +422,7 @@ func TestTranslatorModifyVirtualServiceWithTheIstioDriver(t *testing.T) {
 	driver := istio.New(&model.DivertDeploy{}, "test", "cindy", nil, nil)
 
 	translator := newTranslator("test-deployer", driver)
-	err := translator.Modify(vs)
+	err := translator.Modify(vs, "cindy")
 	require.NoError(t, err)
 
 	routes, _, err := unstructured.NestedSlice(vs.Object, "spec", "http")
@@ -443,7 +443,7 @@ func TestTranslatorModifyVirtualServiceWithTheGatewayAPIDriver(t *testing.T) {
 	driver := gatewayapi.New(&model.DivertDeploy{}, "test", "cindy", nil, nil)
 
 	translator := newTranslator("test-deployer", driver)
-	err := translator.Modify(vs)
+	err := translator.Modify(vs, "cindy")
 	require.NoError(t, err)
 
 	assert.Equal(t, expected.Object["spec"], vs.Object["spec"])
@@ -462,7 +462,7 @@ func TestTranslatorModifyVirtualServiceKeepsTheHeadersOfTheRoute(t *testing.T) {
 	driver := istio.New(&model.DivertDeploy{}, "test", "cindy", nil, nil)
 
 	translator := newTranslator("test-deployer", driver)
-	err = translator.Modify(vs)
+	err = translator.Modify(vs, "cindy")
 	require.NoError(t, err)
 
 	routes, _, err = unstructured.NestedSlice(vs.Object, "spec", "http")
@@ -482,7 +482,7 @@ func TestTranslatorModifyVirtualServiceWithoutRoutes(t *testing.T) {
 	expected := vs.DeepCopy()
 
 	translator := newTranslator("test-deployer", &fakeDivertDriver{})
-	err := translator.Modify(vs)
+	err := translator.Modify(vs, "cindy")
 	require.NoError(t, err)
 
 	assert.Equal(t, expected.Object["spec"], vs.Object["spec"])
@@ -492,7 +492,7 @@ func TestTranslatorModifyVirtualServiceWithoutDivertDriver(t *testing.T) {
 	vs := newUnstructuredVirtualService()
 
 	translator := newTranslator("test-deployer", nil)
-	err := translator.Modify(vs)
+	err := translator.Modify(vs, "cindy")
 	require.NoError(t, err)
 
 	hosts, _, err := unstructured.NestedStringSlice(vs.Object, "spec", "hosts")
@@ -505,7 +505,7 @@ func TestTranslatorModifyVirtualServiceOfAnotherGroup(t *testing.T) {
 	vs.SetAPIVersion("example.com/v1")
 
 	translator := newTranslator("test-deployer", &fakeDivertDriver{})
-	err := translator.Modify(vs)
+	err := translator.Modify(vs, "cindy")
 	require.NoError(t, err)
 
 	hosts, _, err := unstructured.NestedStringSlice(vs.Object, "spec", "hosts")
@@ -518,7 +518,7 @@ func TestTranslatorModifyVirtualServiceMergePatch(t *testing.T) {
 	driver := istio.New(&model.DivertDeploy{}, "test", "cindy", nil, nil)
 
 	translator := newTranslator("test-deployer", driver)
-	result, err := translator.ModifyVirtualServiceMergePatch(patch)
+	result, err := translator.ModifyVirtualServiceMergePatch("api", "cindy", patch)
 	require.NoError(t, err)
 
 	// Every route gets the divert header, and the rest of the patch is kept, including the fields it deletes and the
@@ -605,10 +605,39 @@ func TestTranslatorModifyVirtualServiceMergePatchLeftAsItIs(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			translator := newTranslator("test-deployer", tt.driver)
 
-			result, err := translator.ModifyVirtualServiceMergePatch([]byte(tt.patch))
+			result, err := translator.ModifyVirtualServiceMergePatch("api", "cindy", []byte(tt.patch))
 
 			require.NoError(t, err)
 			assert.Equal(t, tt.patch, string(result))
 		})
 	}
+}
+
+// The namespace of the object is used when the request has none
+func TestTranslatorModifyVirtualServiceWithTheNamespaceOfTheObject(t *testing.T) {
+	vs := newUnstructuredVirtualService()
+	vs.SetNamespace("cindy")
+	driver := istio.New(&model.DivertDeploy{}, "test", "cindy", nil, nil)
+
+	translator := newTranslator("test-deployer", driver)
+	err := translator.Modify(vs, "")
+	require.NoError(t, err)
+
+	routes, _, err := unstructured.NestedSlice(vs.Object, "spec", "http")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]interface{}{
+		"request": map[string]interface{}{"add": map[string]interface{}{"baggage": "okteto-divert=cindy"}},
+	}, routes[0].(map[string]interface{})["headers"])
+}
+
+func TestTranslatorModifyVirtualServiceOfAnotherNamespace(t *testing.T) {
+	vs := newUnstructuredVirtualService()
+	expected := newUnstructuredVirtualService()
+	driver := istio.New(&model.DivertDeploy{}, "test", "cindy", nil, nil)
+
+	translator := newTranslator("test-deployer", driver)
+	err := translator.Modify(vs, "staging")
+	require.NoError(t, err)
+
+	assert.Equal(t, expected.Object["spec"], vs.Object["spec"])
 }

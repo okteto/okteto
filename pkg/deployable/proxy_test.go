@@ -322,7 +322,7 @@ metadata:
 
 	// Step 2: Modify using Translator
 	translator := newTranslator("test-deployer", nil)
-	err = translator.Modify(obj)
+	err = translator.Modify(obj, "cindy")
 	require.NoError(t, err)
 
 	// Step 3: Verify labels and annotations were added correctly
@@ -639,6 +639,89 @@ func TestProxyHandlerDivertsVirtualServiceWithUnknownValues(t *testing.T) {
 			require.NoError(t, err)
 			require.JSONEq(t, divertedRoutes, string(sentRoutes))
 			require.Equal(t, int64(len(upstream.body)), upstream.contentLength)
+		})
+	}
+}
+
+// A virtual service of another namespace doesn't get the divert header: its requests are not only the ones of the
+// developer, and the header would send the ones of everybody to the services that the developer diverts
+func TestProxyHandlerDoesntDivertVirtualServiceOfAnotherNamespace(t *testing.T) {
+	const otherNamespacePath = "/apis/networking.istio.io/v1/namespaces/staging/virtualservices"
+	tests := []struct {
+		name        string
+		method      string
+		path        string
+		contentType string
+		body        string
+	}{
+		{
+			name:        "create",
+			method:      http.MethodPost,
+			path:        otherNamespacePath,
+			contentType: "application/json",
+			body:        `{"apiVersion":"networking.istio.io/v1","kind":"VirtualService","metadata":{"name":"api","namespace":"staging"},"spec":{"hosts":["api"],"http":` + virtualServiceTestRoutes + `}}`,
+		},
+		{
+			name:        "create without the namespace in the object",
+			method:      http.MethodPost,
+			path:        otherNamespacePath,
+			contentType: "application/json",
+			body:        `{"apiVersion":"networking.istio.io/v1","kind":"VirtualService","metadata":{"name":"api"},"spec":{"hosts":["api"],"http":` + virtualServiceTestRoutes + `}}`,
+		},
+		{
+			name:        "server-side apply",
+			method:      http.MethodPatch,
+			path:        otherNamespacePath + "/api",
+			contentType: "application/apply-patch+yaml",
+			body:        `{"apiVersion":"networking.istio.io/v1","kind":"VirtualService","metadata":{"name":"api","namespace":"staging"},"spec":{"hosts":["api"],"http":` + virtualServiceTestRoutes + `}}`,
+		},
+		{
+			name:        "merge patch",
+			method:      http.MethodPatch,
+			path:        otherNamespacePath + "/api",
+			contentType: "application/merge-patch+json",
+			body:        `{"spec":{"http":` + virtualServiceTestRoutes + `}}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			driver := istio.New(&model.DivertDeploy{}, "test", "cindy", nil, nil)
+			upstream, handler := newVirtualServiceUpstream(t, driver)
+			req := newVirtualServiceRequest(tt.method, tt.path, tt.contentType, tt.body)
+			rec := httptest.NewRecorder()
+
+			handler.ServeHTTP(rec, req)
+
+			require.Equal(t, http.StatusOK, rec.Code)
+			sent := &unstructured.Unstructured{}
+			require.NoError(t, yaml.Unmarshal([]byte(upstream.body), &sent.Object))
+			routes, err := json.Marshal(sent.Object["spec"].(map[string]interface{})["http"])
+			require.NoError(t, err)
+			require.JSONEq(t, virtualServiceTestRoutes, string(routes))
+		})
+	}
+}
+
+func TestRequestNamespace(t *testing.T) {
+	tests := []struct {
+		name     string
+		path     string
+		expected string
+	}{
+		{name: "core resource", path: "/api/v1/namespaces/cindy/configmaps/app", expected: "cindy"},
+		{name: "core collection", path: "/api/v1/namespaces/cindy/configmaps", expected: "cindy"},
+		{name: "group resource", path: "/apis/networking.istio.io/v1/namespaces/cindy/virtualservices/api", expected: "cindy"},
+		{name: "group collection", path: "/apis/networking.istio.io/v1/namespaces/cindy/virtualservices", expected: "cindy"},
+		{name: "namespace", path: "/api/v1/namespaces/cindy", expected: ""},
+		{name: "cluster resource", path: "/apis/rbac.authorization.k8s.io/v1/clusterroles/admin", expected: ""},
+		{name: "not the Kubernetes API", path: "/version", expected: ""},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tt.path, nil)
+			require.Equal(t, tt.expected, requestNamespace(req))
 		})
 	}
 }

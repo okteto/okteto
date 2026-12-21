@@ -36,10 +36,10 @@ type Driver interface {
 	Deploy(ctx context.Context) error
 	Destroy(ctx context.Context) error
 	UpdatePod(spec apiv1.PodSpec) apiv1.PodSpec
-	// UpdateVirtualServiceRoutes applies the divert transformations to the HTTP routes of a virtual service, as they
-	// were sent: every field it doesn't change is kept, also the ones that no version of the Istio API that the CLI
-	// knows has. It returns whether it changed any route
-	UpdateVirtualServiceRoutes(routes []interface{}) (bool, error)
+	// UpdateVirtualServiceRoutes applies the divert transformations to the HTTP routes of the virtual service with the
+	// given name and namespace, as they were sent: every field it doesn't change is kept, also the ones that no version
+	// of the Istio API that the CLI knows has. It returns whether it changed any route
+	UpdateVirtualServiceRoutes(name, namespace string, routes []interface{}) (bool, error)
 }
 
 func New(divert *model.DivertDeploy, name, namespace string, c kubernetes.Interface, ioCtrl *io.Controller) (Driver, error) {

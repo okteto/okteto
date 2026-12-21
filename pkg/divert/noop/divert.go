@@ -37,6 +37,6 @@ func (*Driver) UpdatePod(pod apiv1.PodSpec) apiv1.PodSpec {
 	return pod
 }
 
-func (*Driver) UpdateVirtualServiceRoutes(_ []interface{}) (bool, error) {
+func (*Driver) UpdateVirtualServiceRoutes(_, _ string, _ []interface{}) (bool, error) {
 	return false, nil
 }

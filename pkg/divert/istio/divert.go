@@ -121,8 +121,15 @@ func (d *Driver) UpdatePod(pod apiv1.PodSpec) apiv1.PodSpec {
 // UpdateVirtualServiceRoutes makes the HTTP routes of a virtual service add the divert header of the developer
 // namespace to their requests. The header is set on the routes as they were sent, so nothing has to be parsed and
 // every other field is kept. A route that is not an object, or whose headers can't hold the divert header, is left as
-// it is: the cluster is the one that validates it
-func (d *Driver) UpdateVirtualServiceRoutes(routes []interface{}) (bool, error) {
+// it is: the cluster is the one that validates it.
+//
+// Only the virtual services of the developer namespace get it: the requests of a virtual service of another namespace
+// are not only the ones of the developer
+func (d *Driver) UpdateVirtualServiceRoutes(name, namespace string, routes []interface{}) (bool, error) {
+	if namespace != d.namespace {
+		oktetoLog.Infof("the divert header is not added to virtual service '%s/%s': it is not in namespace '%s'", namespace, name, d.namespace)
+		return false, nil
+	}
 	value := fmt.Sprintf("%s=%s", constants.OktetoDivertHeaderName, d.namespace)
 	changed := false
 	for i := range routes {
