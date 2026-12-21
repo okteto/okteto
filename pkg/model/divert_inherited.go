@@ -56,5 +56,9 @@ func GetInheritedDivert() (*DivertDeploy, string, error) {
 	if result.Divert.IsEmpty() {
 		return nil, "", nil
 	}
+	// It is validated again because it may come from another version of the CLI, like the one of a remote runner
+	if err := result.Divert.Validate(); err != nil {
+		return nil, "", fmt.Errorf("invalid value of '%s': %w", constants.OktetoInheritedDivertEnvVar, err)
+	}
 	return result.Divert, result.Namespace, nil
 }

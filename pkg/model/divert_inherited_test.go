@@ -14,6 +14,7 @@
 package model
 
 import (
+	"encoding/base64"
 	"strings"
 	"testing"
 
@@ -95,6 +96,8 @@ func TestGetInheritedDivert_Invalid(t *testing.T) {
 		{name: "not base64", value: "not base64!"},
 		// "bm90IGpzb24=" is the base64 of "not json"
 		{name: "not json", value: "bm90IGpzb24="},
+		{name: "invalid divert", value: base64.StdEncoding.EncodeToString([]byte(`{"namespace":"dev","divert":{"driver":"gateway-api","services":[{"name":"api"}]}}`))},
+		{name: "unknown driver", value: base64.StdEncoding.EncodeToString([]byte(`{"namespace":"dev","divert":{"driver":"unknown","services":[{"name":"api","namespace":"staging"}]}}`))},
 	}
 
 	for _, tt := range tests {
