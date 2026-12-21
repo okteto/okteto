@@ -23,7 +23,6 @@ import (
 	"github.com/okteto/okteto/pkg/constants"
 	"github.com/okteto/okteto/pkg/model"
 	"github.com/okteto/okteto/pkg/okteto"
-	istioNetworkingV1beta1 "istio.io/api/networking/v1beta1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
@@ -144,19 +143,4 @@ func qualifyDestinations(route map[string]interface{}, namespace string) error {
 		}
 	}
 	return nil
-}
-
-func (d *Driver) injectDivertHeader(vsSpec *istioNetworkingV1beta1.VirtualService) {
-	for i := range vsSpec.Http {
-		if vsSpec.Http[i].Headers == nil {
-			vsSpec.Http[i].Headers = &istioNetworkingV1beta1.Headers{}
-		}
-		if vsSpec.Http[i].Headers.Request == nil {
-			vsSpec.Http[i].Headers.Request = &istioNetworkingV1beta1.Headers_HeaderOperations{}
-		}
-		if vsSpec.Http[i].Headers.Request.Add == nil {
-			vsSpec.Http[i].Headers.Request.Add = map[string]string{}
-		}
-		vsSpec.Http[i].Headers.Request.Add[constants.OktetoDivertBaggageHeader] = fmt.Sprintf("%s=%s", constants.OktetoDivertHeaderName, d.namespace)
-	}
 }

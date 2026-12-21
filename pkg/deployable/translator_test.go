@@ -23,7 +23,6 @@ import (
 	"github.com/okteto/okteto/pkg/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	istioNetworkingV1beta1 "istio.io/api/networking/v1beta1"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	apiv1 "k8s.io/api/core/v1"
@@ -38,15 +37,14 @@ func (*fakeDivertDriver) UpdatePod(podSpec apiv1.PodSpec) apiv1.PodSpec {
 	return podSpec
 }
 
-// UpdateVirtualService sets a header on every HTTP route. It also changes the hosts, which is not applied: the divert
-// transformations of a virtual service are the headers of its routes
-func (*fakeDivertDriver) UpdateVirtualService(vs *istioNetworkingV1beta1.VirtualService) {
-	vs.Hosts = []string{"diverted.example.com"}
-	for _, route := range vs.Http {
-		route.Headers = &istioNetworkingV1beta1.Headers{
-			Request: &istioNetworkingV1beta1.Headers_HeaderOperations{Add: map[string]string{"x-diverted": "true"}},
+// UpdateVirtualServiceRoutes sets a header on every HTTP route
+func (*fakeDivertDriver) UpdateVirtualServiceRoutes(routes []interface{}) (bool, error) {
+	for _, route := range routes {
+		route.(map[string]interface{})["headers"] = map[string]interface{}{
+			"request": map[string]interface{}{"add": map[string]interface{}{"x-diverted": "true"}},
 		}
 	}
+	return len(routes) > 0, nil
 }
 
 func (*fakeDivertDriver) Deploy(_ context.Context) error {
@@ -582,9 +580,19 @@ func TestTranslatorModifyVirtualServiceMergePatchLeftAsItIs(t *testing.T) {
 			patch:  `{"spec":{"http":null}}`,
 		},
 		{
-			name:   "routes that are not a virtual service",
+			name:   "routes that are not objects",
 			driver: istioDriver,
-			patch:  `{"spec":{"http":[{"route":"echo"}]}}`,
+			patch:  `{"spec":{"http":["echo"]}}`,
+		},
+		{
+			name:   "route whose headers can't hold the divert header",
+			driver: istioDriver,
+			patch:  `{"spec":{"http":[{"headers":"echo"}]}}`,
+		},
+		{
+			name:   "routes that already have the divert header",
+			driver: istioDriver,
+			patch:  `{"spec":{"http":[{"headers":{"request":{"add":{"baggage":"okteto-divert=cindy"}}}}]}}`,
 		},
 		{
 			name:   "invalid patch",

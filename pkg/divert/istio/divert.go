@@ -21,9 +21,9 @@ import (
 	"github.com/okteto/okteto/pkg/k8s/virtualservices"
 	oktetoLog "github.com/okteto/okteto/pkg/log"
 	"github.com/okteto/okteto/pkg/model"
-	istioNetworkingV1beta1 "istio.io/api/networking/v1beta1"
 	apiv1 "k8s.io/api/core/v1"
 	k8sErrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 )
@@ -118,8 +118,29 @@ func (d *Driver) UpdatePod(pod apiv1.PodSpec) apiv1.PodSpec {
 	return pod
 }
 
-func (d *Driver) UpdateVirtualService(vs *istioNetworkingV1beta1.VirtualService) {
-	d.injectDivertHeader(vs)
+// UpdateVirtualServiceRoutes makes the HTTP routes of a virtual service add the divert header of the developer
+// namespace to their requests. The header is set on the routes as they were sent, so nothing has to be parsed and
+// every other field is kept. A route that is not an object, or whose headers can't hold the divert header, is left as
+// it is: the cluster is the one that validates it
+func (d *Driver) UpdateVirtualServiceRoutes(routes []interface{}) (bool, error) {
+	value := fmt.Sprintf("%s=%s", constants.OktetoDivertHeaderName, d.namespace)
+	changed := false
+	for i := range routes {
+		route, ok := routes[i].(map[string]interface{})
+		if !ok {
+			continue
+		}
+		current, found, err := unstructured.NestedString(route, "headers", "request", "add", constants.OktetoDivertBaggageHeader)
+		if err == nil && found && current == value {
+			continue
+		}
+		if err := d.injectDivertHeaderIntoRoute(route); err != nil {
+			oktetoLog.Infof("could not set the divert header of an HTTP route of a virtual service: %s", err.Error())
+			continue
+		}
+		changed = true
+	}
+	return changed, nil
 }
 
 // divertVirtualService adds the annotation that makes Okteto divert the routes of a virtual service of the shared

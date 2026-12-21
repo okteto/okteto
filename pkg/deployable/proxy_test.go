@@ -586,3 +586,59 @@ func TestIsVirtualServiceMergePatch(t *testing.T) {
 		})
 	}
 }
+
+// A route with a value that no Istio API that the CLI knows has, as a value added by a later Istio, doesn't keep the
+// routes of its virtual service from getting the divert header
+func TestProxyHandlerDivertsVirtualServiceWithUnknownValues(t *testing.T) {
+	routes := `[{"name":"old","redirect":{"uri":"/new","derivePort":"FROM_FORWARDED_PORT"}},{"name":"app","route":[{"destination":{"host":"web"}}]}]`
+	divertedRoutes := `[{"name":"old","headers":{"request":{"add":{"baggage":"okteto-divert=cindy"}}},"redirect":{"uri":"/new","derivePort":"FROM_FORWARDED_PORT"}},{"name":"app","headers":{"request":{"add":{"baggage":"okteto-divert=cindy"}}},"route":[{"destination":{"host":"web"}}]}]`
+	virtualService := `{"apiVersion":"networking.istio.io/v1","kind":"VirtualService","metadata":{"name":"api","namespace":"cindy"},"spec":{"hosts":["api"],"http":` + routes + `}}`
+	tests := []struct {
+		name        string
+		method      string
+		path        string
+		contentType string
+		body        string
+	}{
+		{
+			name:        "create",
+			method:      http.MethodPost,
+			path:        virtualServicesTestPath,
+			contentType: "application/json",
+			body:        virtualService,
+		},
+		{
+			name:        "server-side apply",
+			method:      http.MethodPatch,
+			path:        virtualServicesTestPath + "/api",
+			contentType: "application/apply-patch+yaml",
+			body:        virtualService,
+		},
+		{
+			name:        "merge patch",
+			method:      http.MethodPatch,
+			path:        virtualServicesTestPath + "/api",
+			contentType: "application/merge-patch+json",
+			body:        `{"spec":{"http":` + routes + `}}`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			driver := istio.New(&model.DivertDeploy{}, "test", "cindy", nil, nil)
+			upstream, handler := newVirtualServiceUpstream(t, driver)
+			req := newVirtualServiceRequest(tt.method, tt.path, tt.contentType, tt.body)
+			rec := httptest.NewRecorder()
+
+			handler.ServeHTTP(rec, req)
+
+			require.Equal(t, http.StatusOK, rec.Code)
+			sent := &unstructured.Unstructured{}
+			require.NoError(t, yaml.Unmarshal([]byte(upstream.body), &sent.Object))
+			sentRoutes, err := json.Marshal(sent.Object["spec"].(map[string]interface{})["http"])
+			require.NoError(t, err)
+			require.JSONEq(t, divertedRoutes, string(sentRoutes))
+			require.Equal(t, int64(len(upstream.body)), upstream.contentLength)
+		})
+	}
+}

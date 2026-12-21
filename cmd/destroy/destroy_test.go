@@ -35,7 +35,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
-	istioNetworkingV1beta1 "istio.io/api/networking/v1beta1"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -156,8 +155,9 @@ func (fd *fakeDivertDriver) UpdatePod(spec v1.PodSpec) v1.PodSpec {
 
 }
 
-func (fd *fakeDivertDriver) UpdateVirtualService(vs *istioNetworkingV1beta1.VirtualService) {
-	fd.Called(vs)
+func (fd *fakeDivertDriver) UpdateVirtualServiceRoutes(routes []interface{}) (bool, error) {
+	args := fd.Called(routes...)
+	return args.Bool(0), args.Error(1)
 }
 
 type fakePipelineDestroyer struct {
