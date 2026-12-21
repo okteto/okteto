@@ -40,9 +40,9 @@ const (
 	// readyInterval is the time between two checks of the status of the divert resources
 	readyInterval = 250 * time.Millisecond
 
-	// hostDivertInfix separates the name of the deployment from the name of the HTTPRoute in the name of the divert
-	// resource of a host, so it can't be confused with the divert resource of a service
-	hostDivertInfix = "httproute"
+	// serviceDivertKind and hostDivertKind are the kinds of divert resources, in their names
+	serviceDivertKind = "service"
+	hostDivertKind    = "httproute"
 )
 
 // ErrDivertNotSupported is the error of a deploy with divert in an Okteto instance without the divert resources
@@ -91,7 +91,10 @@ func (d *Driver) Deploy(ctx context.Context) error {
 		return err
 	}
 
-	diverts := d.divertResources()
+	diverts, err := d.divertResources()
+	if err != nil {
+		return err
+	}
 	if err := d.deployDivertResources(ctx, diverts); err != nil {
 		return err
 	}
@@ -170,36 +173,47 @@ func updateEnvVar(envVars *[]apiv1.EnvVar, name, value string) {
 
 // divertResources returns the divert resources of the services and the hosts to divert, in the order they are
 // declared. The ones of the developer namespace itself are skipped: there is nothing to divert from it
-func (d *Driver) divertResources() []*k8s.Divert {
+func (d *Driver) divertResources() ([]*k8s.Divert, error) {
 	result := make([]*k8s.Divert, 0, len(d.divert.Services)+len(d.divert.Hosts))
 	for _, svc := range d.divert.Services {
 		if svc.Namespace == d.namespace {
 			continue
 		}
-		result = append(result, d.newDivert(svc.Name, k8s.DivertSpec{
+		div, err := d.newDivert(serviceDivertKind, svc.Name, k8s.DivertSpec{
 			Service:         svc.Name,
 			SharedNamespace: svc.Namespace,
 			DivertKey:       d.namespace,
-		}))
+		})
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, div)
 	}
 	for _, host := range d.divert.Hosts {
 		if host.Namespace == d.namespace {
 			continue
 		}
-		result = append(result, d.newDivert(fmt.Sprintf("%s-%s", hostDivertInfix, host.HTTPRoute), k8s.DivertSpec{
+		div, err := d.newDivert(hostDivertKind, host.HTTPRoute, k8s.DivertSpec{
 			HTTPRoute:       host.HTTPRoute,
 			SharedNamespace: host.Namespace,
 			DivertKey:       d.namespace,
-		}))
+		})
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, div)
 	}
-	return result
+	return result, nil
 }
 
-func (d *Driver) newDivert(suffix string, spec k8s.DivertSpec) *k8s.Divert {
-	name := fmt.Sprintf("%s-%s", format.ResourceK8sMetaString(d.name), suffix)
-	if len(name) > divertCRDMaxLength {
-		name = name[:divertCRDMaxLength]
-		name = strings.TrimSuffix(name, "-")
+// newDivert returns the divert resource of this deployment for the service or the HTTPRoute with the given name. It is
+// named "<deployment>.<kind>.<name>": the name of the deployment has no dots and the kind is fixed, so two divert
+// resources of the same deployment, or of two deployments, never get the same name. It only changes when the name of
+// the deployment or the name of what it diverts changes. It is not truncated, which would bring the same names back
+func (d *Driver) newDivert(kind, name string, spec k8s.DivertSpec) (*k8s.Divert, error) {
+	divertName := fmt.Sprintf("%s.%s.%s", format.ResourceK8sMetaString(d.name), kind, name)
+	if len(divertName) > divertCRDMaxLength {
+		return nil, fmt.Errorf("the name of the %s '%s/%s' is too long to divert it from '%s': the name of its divert resource, '%s', must have at most %d characters", kind, spec.SharedNamespace, name, d.name, divertName, divertCRDMaxLength)
 	}
 	return &k8s.Divert{
 		TypeMeta: metav1.TypeMeta{
@@ -207,14 +221,14 @@ func (d *Driver) newDivert(suffix string, spec k8s.DivertSpec) *k8s.Divert {
 			APIVersion: fmt.Sprintf("%s/%s", k8s.GroupName, k8s.GroupVersion),
 		},
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
+			Name:      divertName,
 			Namespace: d.namespace,
 			Labels: map[string]string{
 				model.DeployedByLabel: format.ResourceK8sMetaString(d.name),
 			},
 		},
 		Spec: spec,
-	}
+	}, nil
 }
 
 // describe returns what a divert resource diverts, to be shown to the user

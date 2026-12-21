@@ -524,11 +524,14 @@ func Test_divertResources(t *testing.T) {
 		},
 	}
 
+	diverts, err := d.divertResources()
+
+	require.NoError(t, err)
 	require.Equal(t, []*k8s.Divert{
-		newDivert("test-api", k8s.DivertSpec{Service: "api", SharedNamespace: "staging"}),
-		newDivert("test-payments", k8s.DivertSpec{Service: "payments", SharedNamespace: "billing"}),
-		newDivert("test-httproute-frontend", k8s.DivertSpec{HTTPRoute: "frontend", SharedNamespace: "staging"}),
-	}, d.divertResources())
+		newDivert("test.service.api", k8s.DivertSpec{Service: "api", SharedNamespace: "staging"}),
+		newDivert("test.service.payments", k8s.DivertSpec{Service: "payments", SharedNamespace: "billing"}),
+		newDivert("test.httproute.frontend", k8s.DivertSpec{HTTPRoute: "frontend", SharedNamespace: "staging"}),
+	}, diverts)
 }
 
 func Test_divertResources_SkipsTheDeveloperNamespace(t *testing.T) {
@@ -546,32 +549,68 @@ func Test_divertResources_SkipsTheDeveloperNamespace(t *testing.T) {
 		},
 	}
 
-	diverts := d.divertResources()
+	diverts, err := d.divertResources()
 
+	require.NoError(t, err)
 	require.Len(t, diverts, 1)
-	require.Equal(t, "test-payments", diverts[0].Name)
+	require.Equal(t, "test.service.payments", diverts[0].Name)
 	require.Equal(t, k8s.DivertSpec{Service: "payments", SharedNamespace: "billing", DivertKey: "staging"}, diverts[0].Spec)
 }
 
 func Test_divertResources_Empty(t *testing.T) {
 	d := &Driver{name: "test", namespace: "cindy"}
 
-	require.Empty(t, d.divertResources())
+	diverts, err := d.divertResources()
+
+	require.NoError(t, err)
+	require.Empty(t, diverts)
 }
 
-func Test_divertResources_TruncatesLongNames(t *testing.T) {
+// A service and an HTTPRoute, or two deployments, whose names joined with dashes are the same get different divert
+// resources
+func Test_divertResources_NamesDontCollide(t *testing.T) {
+	service := &Driver{
+		name:      "test",
+		namespace: "cindy",
+		divert: model.DivertDeploy{
+			Services: []model.DivertService{{Name: "httproute-frontend", Namespace: "staging"}, {Name: "b-c", Namespace: "staging"}},
+			Hosts:    []model.DivertHost{{HTTPRoute: "frontend", Namespace: "staging"}},
+		},
+	}
+	otherDeployment := &Driver{
+		name:      "test-b",
+		namespace: "cindy",
+		divert: model.DivertDeploy{
+			Services: []model.DivertService{{Name: "c", Namespace: "staging"}},
+		},
+	}
+
+	diverts, err := service.divertResources()
+	require.NoError(t, err)
+	others, err := otherDeployment.divertResources()
+	require.NoError(t, err)
+
+	names := []string{}
+	for _, div := range append(diverts, others...) {
+		names = append(names, div.Name)
+	}
+	require.Equal(t, []string{"test.service.httproute-frontend", "test.service.b-c", "test.httproute.frontend", "test-b.service.c"}, names)
+}
+
+// The name of a divert resource is not truncated, which could give two of them the same name
+func Test_divertResources_NameTooLong(t *testing.T) {
 	d := &Driver{
 		name:      "test",
 		namespace: "cindy",
 		divert: model.DivertDeploy{
-			Services: []model.DivertService{{Name: strings.Repeat("a", 300), Namespace: "staging"}},
+			Hosts: []model.DivertHost{{HTTPRoute: strings.Repeat("a", 240), Namespace: "staging"}},
 		},
 	}
 
-	diverts := d.divertResources()
+	diverts, err := d.divertResources()
 
-	require.Len(t, diverts, 1)
-	require.Equal(t, "test-"+strings.Repeat("a", 248), diverts[0].Name)
+	require.ErrorContains(t, err, "too long")
+	require.Nil(t, diverts)
 }
 
 func Test_describe(t *testing.T) {
@@ -604,12 +643,12 @@ func Test_Deploy(t *testing.T) {
 	orphan := newDivert("test-old", k8s.DivertSpec{Service: "old", SharedNamespace: "staging"})
 	dm := &fakeDivertManager{}
 	dm.On("List", mock.Anything, "cindy").Return([]*k8s.Divert{orphan}, nil).Once()
-	dm.On("CreateOrUpdate", mock.Anything, newDivert("test-api", k8s.DivertSpec{Service: "api", SharedNamespace: "staging"})).Return(nil).Once()
-	dm.On("CreateOrUpdate", mock.Anything, newDivert("test-httproute-frontend", k8s.DivertSpec{HTTPRoute: "frontend", SharedNamespace: "staging"})).Return(nil).Once()
+	dm.On("CreateOrUpdate", mock.Anything, newDivert("test.service.api", k8s.DivertSpec{Service: "api", SharedNamespace: "staging"})).Return(nil).Once()
+	dm.On("CreateOrUpdate", mock.Anything, newDivert("test.httproute.frontend", k8s.DivertSpec{HTTPRoute: "frontend", SharedNamespace: "staging"})).Return(nil).Once()
 	dm.On("Delete", mock.Anything, "test-old", "cindy").Return(nil).Once()
 	dm.On("List", mock.Anything, "cindy").Return([]*k8s.Divert{
-		withReady(newDivert("test-api", k8s.DivertSpec{Service: "api", SharedNamespace: "staging"}), metav1.ConditionTrue, "applied"),
-		withReady(newDivert("test-httproute-frontend", k8s.DivertSpec{HTTPRoute: "frontend", SharedNamespace: "staging"}), metav1.ConditionTrue, "applied"),
+		withReady(newDivert("test.service.api", k8s.DivertSpec{Service: "api", SharedNamespace: "staging"}), metav1.ConditionTrue, "applied"),
+		withReady(newDivert("test.httproute.frontend", k8s.DivertSpec{HTTPRoute: "frontend", SharedNamespace: "staging"}), metav1.ConditionTrue, "applied"),
 	}, nil).Once()
 
 	d := New(&model.DivertDeploy{
@@ -628,7 +667,7 @@ func Test_Deploy_RejectedDivert(t *testing.T) {
 	dm.On("List", mock.Anything, "cindy").Return([]*k8s.Divert{}, nil).Once()
 	dm.On("CreateOrUpdate", mock.Anything, mock.Anything).Return(nil).Once()
 	dm.On("List", mock.Anything, "cindy").Return([]*k8s.Divert{
-		withReady(newDivert("test-api", k8s.DivertSpec{Service: "api", SharedNamespace: "staging"}), metav1.ConditionFalse, "Service 'staging/api' is not shared"),
+		withReady(newDivert("test.service.api", k8s.DivertSpec{Service: "api", SharedNamespace: "staging"}), metav1.ConditionFalse, "Service 'staging/api' is not shared"),
 	}, nil).Once()
 	d := New(&model.DivertDeploy{Services: []model.DivertService{{Name: "api", Namespace: "staging"}}}, "test", "cindy", dm)
 
@@ -668,7 +707,7 @@ func Test_waitUntilApplied_Nothing(t *testing.T) {
 }
 
 func Test_waitUntilApplied_RejectedHost(t *testing.T) {
-	host := newDivert("test-httproute-frontend", k8s.DivertSpec{HTTPRoute: "frontend", SharedNamespace: "staging"})
+	host := newDivert("test.httproute.frontend", k8s.DivertSpec{HTTPRoute: "frontend", SharedNamespace: "staging"})
 	rejected := withReady(host.DeepCopy(), metav1.ConditionFalse, "HTTPRoute 'staging/frontend' not found")
 	dm := &fakeDivertManager{}
 	dm.On("List", mock.Anything, "cindy").Return([]*k8s.Divert{rejected}, nil).Once()
@@ -679,7 +718,7 @@ func Test_waitUntilApplied_RejectedHost(t *testing.T) {
 }
 
 func Test_waitUntilApplied_WaitsForTheStatus(t *testing.T) {
-	api := newDivert("test-api", k8s.DivertSpec{Service: "api", SharedNamespace: "staging"})
+	api := newDivert("test.service.api", k8s.DivertSpec{Service: "api", SharedNamespace: "staging"})
 	// The status of the spec that the divert resource had before
 	stale := withReady(api.DeepCopy(), metav1.ConditionFalse, "Service 'staging/api' is not shared")
 	stale.Generation = 3
@@ -696,7 +735,7 @@ func Test_waitUntilApplied_WaitsForTheStatus(t *testing.T) {
 }
 
 func Test_waitUntilApplied_InstanceWithoutStatus(t *testing.T) {
-	api := newDivert("test-api", k8s.DivertSpec{Service: "api", SharedNamespace: "staging"})
+	api := newDivert("test.service.api", k8s.DivertSpec{Service: "api", SharedNamespace: "staging"})
 	dm := &fakeDivertManager{}
 	dm.On("List", mock.Anything, "cindy").Return([]*k8s.Divert{api.DeepCopy()}, nil)
 	d := newWaitingDriver(dm)
@@ -708,7 +747,7 @@ func Test_waitUntilApplied_InstanceWithoutStatus(t *testing.T) {
 }
 
 func Test_waitUntilApplied_ListError(t *testing.T) {
-	api := newDivert("test-api", k8s.DivertSpec{Service: "api", SharedNamespace: "staging"})
+	api := newDivert("test.service.api", k8s.DivertSpec{Service: "api", SharedNamespace: "staging"})
 	dm := &fakeDivertManager{}
 	dm.On("List", mock.Anything, "cindy").Return([]*k8s.Divert{}, assert.AnError).Once()
 
@@ -718,7 +757,7 @@ func Test_waitUntilApplied_ListError(t *testing.T) {
 }
 
 func Test_waitUntilApplied_ContextCancelled(t *testing.T) {
-	api := newDivert("test-api", k8s.DivertSpec{Service: "api", SharedNamespace: "staging"})
+	api := newDivert("test.service.api", k8s.DivertSpec{Service: "api", SharedNamespace: "staging"})
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	dm := &fakeDivertManager{}
@@ -765,8 +804,8 @@ func Test_Deploy_DeleteOrphanError(t *testing.T) {
 
 func Test_deployDivertResources_Success(t *testing.T) {
 	ctx := context.Background()
-	service := newDivert("test-api", k8s.DivertSpec{Service: "api", SharedNamespace: "staging"})
-	host := newDivert("test-httproute-frontend", k8s.DivertSpec{HTTPRoute: "frontend", SharedNamespace: "staging"})
+	service := newDivert("test.service.api", k8s.DivertSpec{Service: "api", SharedNamespace: "staging"})
+	host := newDivert("test.httproute.frontend", k8s.DivertSpec{HTTPRoute: "frontend", SharedNamespace: "staging"})
 
 	dm := &fakeDivertManager{}
 	dm.On("CreateOrUpdate", mock.Anything, service).Return(nil).Once()
@@ -791,8 +830,8 @@ func Test_deployDivertResources_Nothing(t *testing.T) {
 }
 
 func Test_deployDivertResources_ServiceError(t *testing.T) {
-	service := newDivert("test-api", k8s.DivertSpec{Service: "api", SharedNamespace: "staging"})
-	other := newDivert("test-payments", k8s.DivertSpec{Service: "payments", SharedNamespace: "staging"})
+	service := newDivert("test.service.api", k8s.DivertSpec{Service: "api", SharedNamespace: "staging"})
+	other := newDivert("test.service.payments", k8s.DivertSpec{Service: "payments", SharedNamespace: "staging"})
 
 	dm := &fakeDivertManager{}
 	dm.On("CreateOrUpdate", mock.Anything, service).Return(assert.AnError).Once()
@@ -807,7 +846,7 @@ func Test_deployDivertResources_ServiceError(t *testing.T) {
 }
 
 func Test_deployDivertResources_HostError(t *testing.T) {
-	host := newDivert("test-httproute-frontend", k8s.DivertSpec{HTTPRoute: "frontend", SharedNamespace: "staging"})
+	host := newDivert("test.httproute.frontend", k8s.DivertSpec{HTTPRoute: "frontend", SharedNamespace: "staging"})
 
 	dm := &fakeDivertManager{}
 	dm.On("CreateOrUpdate", mock.Anything, host).Return(assert.AnError).Once()
@@ -830,7 +869,7 @@ func serviceRequiredError(name string) error {
 }
 
 func Test_deployDivertResources_HostNotSupportedByTheCluster(t *testing.T) {
-	host := newDivert("test-httproute-frontend", k8s.DivertSpec{HTTPRoute: "frontend", SharedNamespace: "staging"})
+	host := newDivert("test.httproute.frontend", k8s.DivertSpec{HTTPRoute: "frontend", SharedNamespace: "staging"})
 	rejected := serviceRequiredError(host.Name)
 
 	dm := &fakeDivertManager{}
@@ -845,8 +884,8 @@ func Test_deployDivertResources_HostNotSupportedByTheCluster(t *testing.T) {
 }
 
 func Test_isHostDivertNotSupported(t *testing.T) {
-	host := newDivert("test-httproute-frontend", k8s.DivertSpec{HTTPRoute: "frontend", SharedNamespace: "staging"})
-	service := newDivert("test-api", k8s.DivertSpec{Service: "api", SharedNamespace: "staging"})
+	host := newDivert("test.httproute.frontend", k8s.DivertSpec{HTTPRoute: "frontend", SharedNamespace: "staging"})
+	service := newDivert("test.service.api", k8s.DivertSpec{Service: "api", SharedNamespace: "staging"})
 	tests := []struct {
 		name     string
 		divert   *k8s.Divert
@@ -898,7 +937,7 @@ func Test_deployDivertResources_ContextCancelled(t *testing.T) {
 	d := &Driver{name: "test", namespace: "cindy", divertManager: dm}
 
 	err := d.deployDivertResources(ctx, []*k8s.Divert{
-		newDivert("test-api", k8s.DivertSpec{Service: "api", SharedNamespace: "staging"}),
+		newDivert("test.service.api", k8s.DivertSpec{Service: "api", SharedNamespace: "staging"}),
 	})
 
 	require.ErrorIs(t, err, context.Canceled)
@@ -907,8 +946,8 @@ func Test_deployDivertResources_ContextCancelled(t *testing.T) {
 
 func Test_deleteOrphanDiverts_Success(t *testing.T) {
 	ctx := context.Background()
-	declaredService := newDivert("test-api", k8s.DivertSpec{Service: "api", SharedNamespace: "staging"})
-	declaredHost := newDivert("test-httproute-frontend", k8s.DivertSpec{HTTPRoute: "frontend", SharedNamespace: "staging"})
+	declaredService := newDivert("test.service.api", k8s.DivertSpec{Service: "api", SharedNamespace: "staging"})
+	declaredHost := newDivert("test.httproute.frontend", k8s.DivertSpec{HTTPRoute: "frontend", SharedNamespace: "staging"})
 	orphanService := newDivert("test-old", k8s.DivertSpec{Service: "old", SharedNamespace: "staging"})
 	orphanHost := newDivert("test-httproute-old", k8s.DivertSpec{HTTPRoute: "old", SharedNamespace: "staging"})
 
@@ -950,7 +989,7 @@ func Test_deleteOrphanDiverts_KeepsTheOnesOfOtherDeployments(t *testing.T) {
 }
 
 func Test_deleteOrphanDiverts_NoOrphans(t *testing.T) {
-	declared := newDivert("test-api", k8s.DivertSpec{Service: "api", SharedNamespace: "staging"})
+	declared := newDivert("test.service.api", k8s.DivertSpec{Service: "api", SharedNamespace: "staging"})
 
 	dm := &fakeDivertManager{}
 	d := &Driver{
