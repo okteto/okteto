@@ -874,4 +874,25 @@ func TestRunDeployWithoutDivertPassesNoDivertConfigurationToTheCommands(t *testi
 	require.False(t, slices.ContainsFunc(exec.envs[0], func(variable string) bool {
 		return strings.HasPrefix(variable, constants.OktetoInheritedDivertEnvVar+"=")
 	}))
+	require.NotContains(t, exec.envs[0], constants.OktetoDivertEnvVar+"=false")
+}
+
+// The okteto deploys run by the commands of a deploy with --divert=false ignore their divert configuration too
+func TestRunDeployWithDivertDisabledPassesItToTheCommands(t *testing.T) {
+	setFakeOktetoContext(t)
+	exec := &fakeDestroyExecutor{}
+	r := newCatalogTestDeployRunner(exec, &fakeCmapHandler{})
+
+	err := r.RunDeploy(context.Background(), DeployParameters{
+		Name:      "test",
+		Namespace: "test",
+		Deployable: Entity{
+			Commands:       []model.DeployCommand{{Name: "deploy", Command: "okteto deploy -f app/okteto.yml"}},
+			DivertDisabled: true,
+		},
+	})
+
+	require.NoError(t, err)
+	require.Len(t, exec.envs, 1)
+	require.Contains(t, exec.envs[0], constants.OktetoDivertEnvVar+"=false")
 }

@@ -14,6 +14,7 @@
 package deploy
 
 import (
+	"context"
 	"os"
 	"strings"
 	"testing"
@@ -194,7 +195,7 @@ func TestSetDivert_InheritsByDefault(t *testing.T) {
 	require.True(t, opts.inheritedDivert)
 }
 
-// The okteto deploys run by the commands of a deploy with --no-divert don't inherit the divert of the deploy that runs
+// The okteto deploys run by the commands of a deploy with --divert=false don't inherit the divert of the deploy that runs
 // it either
 func TestSetDivert_NoDivertUnsetsTheInheritedDivert(t *testing.T) {
 	setInheritedDivert(t, &model.DivertDeploy{
@@ -208,4 +209,30 @@ func TestSetDivert_NoDivertUnsetsTheInheritedDivert(t *testing.T) {
 	require.NoError(t, err)
 	_, isSet := os.LookupEnv(constants.OktetoInheritedDivertEnvVar)
 	require.False(t, isSet)
+}
+
+// A deploy run by the commands of a deploy with --divert=false ignores its own divert configuration too
+func TestSetDivert_DivertDisabledByTheDeployThatRunsThisOne(t *testing.T) {
+	t.Setenv(constants.OktetoDivertEnvVar, "false")
+	opts := &Options{
+		Manifest: &model.Manifest{Deploy: &model.DeployInfo{Divert: &model.DivertDeploy{
+			Driver:   constants.OktetoDivertGatewayAPIDriver,
+			Services: []model.DivertService{{Name: "api", Namespace: "staging"}},
+		}}},
+	}
+
+	err := setDivert(opts)
+
+	require.NoError(t, err)
+	require.Nil(t, opts.Manifest.Deploy.Divert)
+	require.True(t, opts.NoDivert)
+}
+
+func TestDeployDivertFlagIsEnabledByDefault(t *testing.T) {
+	cmd := Deploy(context.Background(), nil, nil, nil, nil)
+
+	flag := cmd.Flag("divert")
+	require.NotNil(t, flag)
+	require.Equal(t, "true", flag.DefValue)
+	require.Nil(t, cmd.Flag("no-divert"))
 }

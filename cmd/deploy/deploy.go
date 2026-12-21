@@ -210,6 +210,9 @@ func newDivertDeployer(d *model.DivertDeploy, name, namespace string, c kubernet
 // Deploy deploys the okteto manifest
 func Deploy(ctx context.Context, at AnalyticsTrackerInterface, insightsTracker buildDeployTrackerInterface, ioCtrl *io.Controller, k8sLogger *io.K8sLogger) *cobra.Command {
 	options := &Options{}
+	// The flag is positive, but the option is negative so that the deploys that other commands run, which don't set
+	// it, divert by default
+	divert := true
 	cmd := &cobra.Command{
 		Use:   "deploy",
 		Short: "Deploy your Development Environment by running the commands specified in the 'deploy' section of your Okteto Manifest",
@@ -226,6 +229,7 @@ $ okteto deploy --no-build=true`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			// check if remote flag is used by the user
 			options.RunInRemoteSet = cmd.Flag("remote").Changed
+			options.NoDivert = !divert
 			// validate cmd options
 			if options.Dependencies && !okteto.IsOkteto() {
 				return fmt.Errorf("'dependencies' is only supported in contexts that have Okteto installed")
@@ -346,7 +350,7 @@ $ okteto deploy --no-build=true`,
 	cmd.Flags().BoolVarP(&options.Dependencies, "dependencies", "", false, "force deployment of repositories in the 'dependencies' section")
 	cmd.Flags().BoolVarP(&options.RunWithoutBash, "no-bash", "", false, "execute the command using the container's default shell instead of bash")
 	cmd.Flags().BoolVarP(&options.RunInRemote, "remote", "", false, "run the deploy commands using Remote Execution")
-	cmd.Flags().BoolVarP(&options.NoDivert, "no-divert", "", false, "ignores the 'divert' section of the Okteto Manifest")
+	cmd.Flags().BoolVarP(&divert, "divert", "", true, "apply the 'divert' section of the Okteto Manifest, also in the okteto deploys of its commands. With --divert=false, the divert resources of a previous deploy are not removed")
 
 	cmd.Flags().BoolVarP(&options.Wait, "wait", "w", false, "wait until the deployment finishes and pods are healthy")
 	cmd.Flags().DurationVarP(&options.Timeout, "timeout", "t", getDefaultTimeout(), "the maximum time to wait for each dependency and, when using --wait, for the resources of the deployment to be healthy")
@@ -872,9 +876,12 @@ func resolveIsRedeploy(ctx context.Context, name, namespace string, c kubernetes
 	return pipeline.IsDeployed(ctx, name, namespace, c)
 }
 
-// setDivert leaves the manifest with the divert configuration to deploy: none with the flag that ignores it, its
-// own or, if it has none, the one of the deploy that runs this one
+// setDivert leaves the manifest with the divert configuration to deploy: none with --divert=false, given to this deploy
+// or to the deploy that runs this one, its own or, if it has none, the one of the deploy that runs this one
 func setDivert(deployOptions *Options) error {
+	if !env.LoadBooleanOrDefault(constants.OktetoDivertEnvVar, true) {
+		deployOptions.NoDivert = true
+	}
 	if !deployOptions.NoDivert {
 		return inheritDivert(deployOptions)
 	}

@@ -97,6 +97,9 @@ type Entity struct {
 	External externalresource.Section
 	Divert   *model.DivertDeploy
 	Commands []model.DeployCommand
+	// DivertDisabled is true when the deploy runs with --divert=false, which its commands pass to the okteto deploys
+	// they run
+	DivertDisabled bool
 }
 
 // IsEmpty checks if the deployable entity is empty
@@ -282,6 +285,11 @@ func (r *DeployRunner) RunDeploy(ctx context.Context, params DeployParameters) e
 		// Set OKTETO_NAMESPACE=namespace-name env variable, so all the commands run on the same namespace
 		fmt.Sprintf("%s=%s", model.OktetoNamespaceEnvVar, okteto.GetContext().Namespace),
 	)
+	if params.Deployable.DivertDisabled {
+		// The okteto deploys run by the commands ignore their divert configuration too. It is added after the
+		// variables are masked, so its value is not masked from the logs
+		params.Variables = append(params.Variables, fmt.Sprintf("%s=false", constants.OktetoDivertEnvVar))
+	}
 
 	params.Variables = append(
 		params.Variables,
