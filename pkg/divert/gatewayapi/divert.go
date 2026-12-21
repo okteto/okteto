@@ -23,7 +23,6 @@ import (
 	"github.com/okteto/okteto/pkg/format"
 	oktetoLog "github.com/okteto/okteto/pkg/log"
 	"github.com/okteto/okteto/pkg/model"
-	istioNetworkingV1beta1 "istio.io/api/networking/v1beta1"
 	apiv1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -134,7 +133,10 @@ func (d *Driver) UpdatePod(pod apiv1.PodSpec) apiv1.PodSpec {
 	return pod
 }
 
-func (d *Driver) UpdateVirtualService(_ *istioNetworkingV1beta1.VirtualService) {}
+// UpdateVirtualServiceRoutes does nothing: the gateway-api driver doesn't divert virtual services
+func (*Driver) UpdateVirtualServiceRoutes(_, _ string, _ []interface{}) (bool, error) {
+	return false, nil
+}
 
 // updateEnvVar adds or updates an environment variable in the given env var slice
 func updateEnvVar(envVars *[]apiv1.EnvVar, name, value string) {

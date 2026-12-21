@@ -14,19 +14,22 @@
 package istio
 
 import (
-	"fmt"
+	"context"
 	"os"
-	"reflect"
 	"testing"
 
-	"github.com/okteto/okteto/pkg/constants"
+	"github.com/okteto/okteto/pkg/k8s/virtualservices"
 	"github.com/okteto/okteto/pkg/model"
 	"github.com/okteto/okteto/pkg/okteto"
 	"github.com/okteto/okteto/pkg/types"
-	"github.com/stretchr/testify/assert"
-	istioNetworkingV1beta1 "istio.io/api/networking/v1beta1"
-	istioV1beta1 "istio.io/client-go/pkg/apis/networking/v1beta1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"github.com/stretchr/testify/require"
+	k8sErrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	k8sTypes "k8s.io/apimachinery/pkg/types"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	k8sTesting "k8s.io/client-go/testing"
 )
 
 func TestMain(m *testing.M) {
@@ -36,366 +39,321 @@ func TestMain(m *testing.M) {
 		},
 		CurrentContext: "test",
 	}
+	okteto.AddOktetoContext("test", &types.User{Registry: "registry.demo.okteto.dev"}, "okteto", "cindy")
 	os.Exit(m.Run())
 }
 
-func Test_translateDivertVirtualService(t *testing.T) {
-	tests := []struct {
-		vs       *istioV1beta1.VirtualService
-		expected *istioV1beta1.VirtualService
-		name     string
-		routes   []string
-	}{
-		{
-			name: "add-divert-annotation",
-			vs: &istioV1beta1.VirtualService{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:        "service-a",
-					Namespace:   "staging",
-					Labels:      map[string]string{"l1": "v1"},
-					Annotations: map[string]string{"a1": "v1"},
-				},
+// newTestVirtualService returns a virtual service of the shared namespace as the cluster returns it. Its route has
+// fields that a typed virtual service may not know: the ones added to Istio after the version of its API that the
+// CLI is built with, and one that no version knows
+func newTestVirtualService(namespace, destination string) *unstructured.Unstructured {
+	return &unstructured.Unstructured{
+		Object: map[string]interface{}{
+			"apiVersion": "networking.istio.io/v1beta1",
+			"kind":       "VirtualService",
+			"metadata": map[string]interface{}{
+				"name":            "service-a",
+				"namespace":       namespace,
+				"uid":             "d2d0a2a3-6c5e-4c0c-9a54-1c9d5e2f6b11",
+				"resourceVersion": "version",
+				"labels":          map[string]interface{}{"l1": "v1"},
+				"annotations":     map[string]interface{}{"a1": "v1"},
 			},
-			expected: &istioV1beta1.VirtualService{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "service-a",
-					Namespace: "staging",
-					Labels:    map[string]string{"l1": "v1"},
-					Annotations: map[string]string{
-						"a1": "v1",
-						fmt.Sprintf(constants.OktetoDivertAnnotationTemplate, "2615052508acbfaddeba0eeded4131631ea31a02"): `{"namespace":"cindy"}`,
+			"spec": map[string]interface{}{
+				"gateways": []interface{}{"ingress-http"},
+				"hosts":    []interface{}{"service-a.staging.svc.cluster.local", "service-a.staging.com"},
+				"tls":      []interface{}{map[string]interface{}{"route": []interface{}{}}},
+				"http": []interface{}{
+					map[string]interface{}{
+						"name":  "ingress-gateway-http-app-service",
+						"match": []interface{}{map[string]interface{}{"gateways": []interface{}{"ingress-http"}, "port": int64(80)}},
+						"route": []interface{}{
+							map[string]interface{}{
+								"destination": map[string]interface{}{
+									"host":   destination,
+									"port":   map[string]interface{}{"number": int64(80)},
+									"subset": "stable",
+								},
+								"weight": int64(100),
+							},
+						},
+						"mirrors": []interface{}{
+							map[string]interface{}{"destination": map[string]interface{}{"host": "shadow"}},
+						},
+						"rewrite":             map[string]interface{}{"uriRegexRewrite": map[string]interface{}{"match": "^/v1/(.*)$", "rewrite": "/$1"}},
+						"fieldOfAFutureIstio": map[string]interface{}{"enabled": true},
 					},
 				},
 			},
 		},
-		{
-			name: "add-divert-annotation-with-routes",
-			vs: &istioV1beta1.VirtualService{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:        "service-a",
-					Namespace:   "staging",
-					Labels:      map[string]string{"l1": "v1"},
-					Annotations: map[string]string{"a1": "v1"},
-				},
-			},
-			routes: []string{"one-route", "another-route"},
-			expected: &istioV1beta1.VirtualService{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "service-a",
-					Namespace: "staging",
-					Labels:    map[string]string{"l1": "v1"},
-					Annotations: map[string]string{
-						"a1": "v1",
-						fmt.Sprintf(constants.OktetoDivertAnnotationTemplate, "2615052508acbfaddeba0eeded4131631ea31a02"): `{"namespace":"cindy","routes":["one-route","another-route"]}`,
-					},
-				},
-			},
-		},
-	}
-
-	d := &Driver{
-		name:      "test",
-		namespace: "cindy",
-		divert: model.DivertDeploy{
-			VirtualServices: []model.DivertVirtualService{
-				{
-					Name:      "virtual-service-a",
-					Namespace: "staging",
-				},
-			},
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result, err := d.translateDivertVirtualService(tt.vs, tt.routes)
-			assert.NoError(t, err)
-			assert.Equal(t, result.Annotations, tt.expected.Annotations)
-		})
 	}
 }
 
-func Test_restoreDivertVirtualService(t *testing.T) {
-	tests := []struct {
-		vs       *istioV1beta1.VirtualService
-		expected *istioV1beta1.VirtualService
-		name     string
-	}{
-		{
-			name: "clean-divert-annotation",
-			vs: &istioV1beta1.VirtualService{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "service-a",
-					Namespace: "staging",
-					Annotations: map[string]string{
-						"a1": "v1",
-						fmt.Sprintf(constants.OktetoDivertAnnotationTemplate, "2615052508acbfaddeba0eeded4131631ea31a02"): `{"namespace":"cindy","header":{"name":"okteto-divert","match":"exact","value":"cindy"},"routes":null}`,
-					},
-				},
-			},
-			expected: &istioV1beta1.VirtualService{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:        "service-a",
-					Namespace:   "staging",
-					Labels:      map[string]string{"l1": "v1"},
-					Annotations: map[string]string{"a1": "v1"},
-				},
-			},
-		},
-		{
-			name: "clean-deprecated-divert-annotation",
-			vs: &istioV1beta1.VirtualService{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "service-a",
-					Namespace: "staging",
-					Annotations: map[string]string{
-						"a1": "v1",
-						fmt.Sprintf(constants.OktetoDeprecatedDivertAnnotationTemplate, "cindy", "test"): `{"namespace":"cindy","header":{"name":"okteto-divert","match":"exact","value":"cindy"},"routes":null}`,
-					},
-				},
-			},
-			expected: &istioV1beta1.VirtualService{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:        "service-a",
-					Namespace:   "staging",
-					Labels:      map[string]string{"l1": "v1"},
-					Annotations: map[string]string{"a1": "v1"},
-				},
-			},
-		},
+// newTestDivertedHost returns the copy that the developer namespace "cindy" gets of the virtual service of
+// newTestVirtualService, with the given destination
+func newTestDivertedHost(destination string) *unstructured.Unstructured {
+	result := newTestVirtualService("cindy", destination)
+	result.SetLabels(map[string]string{
+		"l1":                             "v1",
+		model.DeployedByLabel:            "test",
+		model.OktetoAutoCreateAnnotation: "true",
+	})
+	unstructured.RemoveNestedField(result.Object, "metadata", "uid")
+	unstructured.RemoveNestedField(result.Object, "metadata", "resourceVersion")
+	spec := result.Object["spec"].(map[string]interface{})
+	delete(spec, "tls")
+	spec["hosts"] = []interface{}{"service-a-cindy.demo.okteto.dev", "service-a.cindy.svc.cluster.local"}
+	spec["http"].([]interface{})[0].(map[string]interface{})["headers"] = map[string]interface{}{
+		"request": map[string]interface{}{"add": map[string]interface{}{"baggage": "okteto-divert=cindy"}},
 	}
+	return result
+}
 
-	d := &Driver{
-		name:      "test",
-		namespace: "cindy",
-		divert: model.DivertDeploy{
-			VirtualServices: []model.DivertVirtualService{
-				{
-					Name:      "virtual-service-a",
-					Namespace: "staging",
-				},
-			},
-		},
+// newTestDriver returns a driver of the developer namespace "cindy", and the client of a cluster with the given
+// virtual services
+func newTestDriver(divert model.DivertDeploy, virtualServices ...*unstructured.Unstructured) (*Driver, *dynamicfake.FakeDynamicClient) {
+	objects := make([]runtime.Object, 0, len(virtualServices))
+	for _, vs := range virtualServices {
+		objects = append(objects, vs)
 	}
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
+		runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{virtualservices.Resource: "VirtualServiceList"},
+		objects...,
+	)
+	return New(&divert, "test", "cindy", nil, client), client
+}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := d.restoreDivertVirtualService(tt.vs)
-			assert.Equal(t, result.Annotations, tt.expected.Annotations)
-		})
+// writes returns what a client sent to the cluster to change it
+func writes(client *dynamicfake.FakeDynamicClient) []k8sTesting.Action {
+	result := []k8sTesting.Action{}
+	for _, action := range client.Actions() {
+		if action.GetVerb() != "get" {
+			result = append(result, action)
+		}
 	}
+	return result
+}
+
+func Test_divertAnnotationPatch(t *testing.T) {
+	d, _ := newTestDriver(model.DivertDeploy{})
+
+	patch, err := d.divertAnnotationPatch([]string{"route-a", "route-b"})
+
+	require.NoError(t, err)
+	require.JSONEq(t, `{"metadata":{"annotations":{"divert.okteto.com/2615052508acbfaddeba0eeded4131631ea31a02":"{\"namespace\":\"cindy\",\"routes\":[\"route-a\",\"route-b\"]}"}}}`, string(patch))
+}
+
+func Test_divertAnnotationPatch_AllRoutes(t *testing.T) {
+	d, _ := newTestDriver(model.DivertDeploy{})
+
+	patch, err := d.divertAnnotationPatch(nil)
+
+	require.NoError(t, err)
+	require.JSONEq(t, `{"metadata":{"annotations":{"divert.okteto.com/2615052508acbfaddeba0eeded4131631ea31a02":"{\"namespace\":\"cindy\"}"}}}`, string(patch))
+}
+
+func Test_restoreAnnotationPatch(t *testing.T) {
+	d, _ := newTestDriver(model.DivertDeploy{})
+
+	patch, err := d.restoreAnnotationPatch()
+
+	require.NoError(t, err)
+	require.JSONEq(t, `{"metadata":{"annotations":{"divert.okteto.com/2615052508acbfaddeba0eeded4131631ea31a02":null,"divert.okteto.com/cindy-test":null}}}`, string(patch))
 }
 
 func Test_translateDivertHost(t *testing.T) {
 	tests := []struct {
-		vs       *istioV1beta1.VirtualService
-		expected *istioV1beta1.VirtualService
-		name     string
+		name                string
+		destination         string
+		expectedDestination string
 	}{
 		{
-			name: "divert-host-service-same-namespace",
-			vs: &istioV1beta1.VirtualService{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:            "service-a",
-					Namespace:       "staging",
-					Labels:          map[string]string{"l1": "v1"},
-					Annotations:     map[string]string{"a1": "v1"},
-					ResourceVersion: "version",
-				},
-				Spec: istioNetworkingV1beta1.VirtualService{
-					Gateways: []string{"ingress-http"},
-					Hosts: []string{
-						"service-a.staging.svc.cluster.local",
-						"service-a.staging.com",
-					},
-					Http: []*istioNetworkingV1beta1.HTTPRoute{
-						{
-							Name: "okteto-divert-cindy-ingress-gateway-http-app-service",
-							Match: []*istioNetworkingV1beta1.HTTPMatchRequest{
-								{
-									Gateways: []string{"ingress-http"},
-									Port:     80,
-								},
-							},
-							Route: []*istioNetworkingV1beta1.HTTPRouteDestination{
-								{
-									Destination: &istioNetworkingV1beta1.Destination{
-										Host: "service-a",
-										Port: &istioNetworkingV1beta1.PortSelector{
-											Number: 80,
-										},
-										Subset: "stable",
-									},
-									Weight: 100,
-								},
-							},
-						},
-					},
-				},
-			},
-			expected: &istioV1beta1.VirtualService{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "service-a",
-					Namespace: "cindy",
-					Labels: map[string]string{
-						"l1":                             "v1",
-						"dev.okteto.com/deployed-by":     "test",
-						model.OktetoAutoCreateAnnotation: "true",
-					},
-					Annotations: map[string]string{"a1": "v1"},
-				},
-				Spec: istioNetworkingV1beta1.VirtualService{
-					Gateways: []string{"ingress-http"},
-					Hosts: []string{
-						"service-a-cindy.demo.okteto.dev",
-						"service-a.cindy.svc.cluster.local",
-					},
-					Http: []*istioNetworkingV1beta1.HTTPRoute{
-						{
-							Name: "ingress-gateway-http-app-service",
-							Match: []*istioNetworkingV1beta1.HTTPMatchRequest{
-								{
-									Gateways: []string{"ingress-http"},
-									Port:     80,
-								},
-							},
-							Headers: &istioNetworkingV1beta1.Headers{
-								Request: &istioNetworkingV1beta1.Headers_HeaderOperations{
-									Add: map[string]string{constants.OktetoDivertBaggageHeader: "okteto-divert=cindy"},
-								},
-							},
-							Route: []*istioNetworkingV1beta1.HTTPRouteDestination{
-								{
-									Destination: &istioNetworkingV1beta1.Destination{
-										Host: "service-a.staging.svc.cluster.local",
-										Port: &istioNetworkingV1beta1.PortSelector{
-											Number: 80,
-										},
-										Subset: "stable",
-									},
-									Weight: 100,
-								},
-							},
-						},
-					},
-				},
-			},
+			name:                "service of the same namespace",
+			destination:         "service-a",
+			expectedDestination: "service-a.staging.svc.cluster.local",
 		},
 		{
-			name: "divert-host-service-different-namespace",
-			vs: &istioV1beta1.VirtualService{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:            "service-a",
-					Namespace:       "staging",
-					Labels:          map[string]string{"l1": "v1"},
-					Annotations:     map[string]string{"a1": "v1"},
-					ResourceVersion: "version",
-				},
-				Spec: istioNetworkingV1beta1.VirtualService{
-					Gateways: []string{"ingress-http"},
-					Hosts: []string{
-						"service-a.staging.svc.cluster.local",
-						"service-a.staging.com",
-					},
-					Http: []*istioNetworkingV1beta1.HTTPRoute{
-						{
-							Name: "okteto-divert-cindy-ingress-gateway-http-app-service",
-							Match: []*istioNetworkingV1beta1.HTTPMatchRequest{
-								{
-									Gateways: []string{"ingress-http"},
-									Port:     80,
-								},
-							},
-							Route: []*istioNetworkingV1beta1.HTTPRouteDestination{
-								{
-									Destination: &istioNetworkingV1beta1.Destination{
-										Host: "service-a.staging2.svc.cluster.local",
-										Port: &istioNetworkingV1beta1.PortSelector{
-											Number: 80,
-										},
-										Subset: "stable",
-									},
-									Weight: 100,
-								},
-							},
-						},
-					},
-				},
-			},
-			expected: &istioV1beta1.VirtualService{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:      "service-a",
-					Namespace: "cindy",
-					Labels: map[string]string{
-						"l1":                             "v1",
-						"dev.okteto.com/deployed-by":     "test",
-						model.OktetoAutoCreateAnnotation: "true",
-					},
-					Annotations: map[string]string{"a1": "v1"},
-				},
-				Spec: istioNetworkingV1beta1.VirtualService{
-					Gateways: []string{"ingress-http"},
-					Hosts: []string{
-						"service-a-cindy.demo.okteto.dev",
-						"service-a.cindy.svc.cluster.local",
-					},
-					Http: []*istioNetworkingV1beta1.HTTPRoute{
-						{
-							Name: "ingress-gateway-http-app-service",
-							Match: []*istioNetworkingV1beta1.HTTPMatchRequest{
-								{
-									Gateways: []string{"ingress-http"},
-									Port:     80,
-								},
-							},
-							Headers: &istioNetworkingV1beta1.Headers{
-								Request: &istioNetworkingV1beta1.Headers_HeaderOperations{
-									Add: map[string]string{constants.OktetoDivertBaggageHeader: "okteto-divert=cindy"},
-								},
-							},
-							Route: []*istioNetworkingV1beta1.HTTPRouteDestination{
-								{
-									Destination: &istioNetworkingV1beta1.Destination{
-										Host: "service-a.staging2.svc.cluster.local",
-										Port: &istioNetworkingV1beta1.PortSelector{
-											Number: 80,
-										},
-										Subset: "stable",
-									},
-									Weight: 100,
-								},
-							},
-						},
-					},
-				},
-			},
+			name:                "service of another namespace",
+			destination:         "service-a.staging2.svc.cluster.local",
+			expectedDestination: "service-a.staging2.svc.cluster.local",
 		},
 	}
-
-	d := &Driver{
-		name:      "test",
-		namespace: "cindy",
-		divert: model.DivertDeploy{
-			VirtualServices: []model.DivertVirtualService{
-				{
-					Name:      "virtual-service-a",
-					Namespace: "staging",
-				},
-			},
-		},
-	}
-	okteto.AddOktetoContext("test", &types.User{Registry: "registry.demo.okteto.dev"}, "okteto", "cindy")
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := d.translateDivertHost(tt.vs)
-			assert.Equal(t, result.ResourceVersion, "")
-			assert.True(t, reflect.DeepEqual(result.ObjectMeta, tt.expected.ObjectMeta))
-			assert.True(t, reflect.DeepEqual(result.Spec.Hosts, tt.expected.Spec.Hosts))
-			assert.True(t, reflect.DeepEqual(result.Spec.Gateways, tt.expected.Spec.Gateways))
-			for i := range tt.expected.Spec.Http {
-				assert.True(t, reflect.DeepEqual(result.Spec.Http[i].Headers, tt.expected.Spec.Http[i].Headers))
-				assert.True(t, reflect.DeepEqual(result.Spec.Http[i].Route, tt.expected.Spec.Http[i].Route))
-			}
+			d, _ := newTestDriver(model.DivertDeploy{})
+			vs := newTestVirtualService("staging", tt.destination)
+			original := vs.DeepCopy()
+
+			result, err := d.translateDivertHost(vs)
+
+			require.NoError(t, err)
+			// Every field is kept, also the ones that a typed virtual service doesn't know
+			require.Equal(t, newTestDivertedHost(tt.expectedDestination).Object, result.Object)
+			require.Equal(t, original.Object, vs.Object)
 		})
 	}
+}
+
+func Test_translateDivertHost_WithoutRoutes(t *testing.T) {
+	d, _ := newTestDriver(model.DivertDeploy{})
+	vs := newTestVirtualService("staging", "service-a")
+	unstructured.RemoveNestedField(vs.Object, "spec", "http")
+
+	result, err := d.translateDivertHost(vs)
+
+	require.NoError(t, err)
+	require.NotContains(t, result.Object["spec"], "http")
+	require.Equal(t, "cindy", result.GetNamespace())
+}
+
+func Test_translateDivertHost_KeepsTheHeadersOfTheRoute(t *testing.T) {
+	d, _ := newTestDriver(model.DivertDeploy{})
+	vs := newTestVirtualService("staging", "service-a")
+	route := vs.Object["spec"].(map[string]interface{})["http"].([]interface{})[0].(map[string]interface{})
+	route["headers"] = map[string]interface{}{
+		"request":  map[string]interface{}{"add": map[string]interface{}{"x-team": "api"}},
+		"response": map[string]interface{}{"remove": []interface{}{"x-internal"}},
+	}
+
+	result, err := d.translateDivertHost(vs)
+
+	require.NoError(t, err)
+	routes, _, err := unstructured.NestedSlice(result.Object, "spec", "http")
+	require.NoError(t, err)
+	require.Equal(t, map[string]interface{}{
+		"request":  map[string]interface{}{"add": map[string]interface{}{"x-team": "api", "baggage": "okteto-divert=cindy"}},
+		"response": map[string]interface{}{"remove": []interface{}{"x-internal"}},
+	}, routes[0].(map[string]interface{})["headers"])
+}
+
+func Test_translateDivertHost_InvalidRoutes(t *testing.T) {
+	d, _ := newTestDriver(model.DivertDeploy{})
+	vs := newTestVirtualService("staging", "service-a")
+	vs.Object["spec"].(map[string]interface{})["http"] = "not-a-list"
+
+	_, err := d.translateDivertHost(vs)
+
+	require.ErrorContains(t, err, "could not read the routes of virtual service 'staging/service-a'")
+}
+
+// The shared virtual service is not sent to the cluster: only its divert annotation is
+func TestDeploy_VirtualService(t *testing.T) {
+	divert := model.DivertDeploy{VirtualServices: []model.DivertVirtualService{{Name: "service-a", Namespace: "staging", Routes: []string{"route-a"}}}}
+	d, client := newTestDriver(divert, newTestVirtualService("staging", "service-a"))
+	expectedPatch, err := d.divertAnnotationPatch([]string{"route-a"})
+	require.NoError(t, err)
+
+	err = d.Deploy(context.Background())
+
+	require.NoError(t, err)
+	require.Equal(t, []k8sTesting.Action{
+		k8sTesting.NewPatchAction(virtualservices.Resource, "staging", "service-a", k8sTypes.MergePatchType, expectedPatch),
+	}, client.Actions())
+	vs, err := virtualservices.Get(context.Background(), "service-a", "staging", client)
+	require.NoError(t, err)
+	expected := newTestVirtualService("staging", "service-a")
+	expected.SetAnnotations(map[string]string{
+		"a1":                        "v1",
+		d.getDivertAnnotationName(): `{"namespace":"cindy","routes":["route-a"]}`,
+	})
+	require.Equal(t, expected.Object, vs.Object)
+}
+
+func TestDeploy_VirtualServiceNotFound(t *testing.T) {
+	divert := model.DivertDeploy{VirtualServices: []model.DivertVirtualService{{Name: "service-a", Namespace: "staging"}}}
+	d, _ := newTestDriver(divert)
+
+	err := d.Deploy(context.Background())
+
+	require.True(t, k8sErrors.IsNotFound(err))
+}
+
+func TestDestroy_VirtualService(t *testing.T) {
+	divert := model.DivertDeploy{VirtualServices: []model.DivertVirtualService{{Name: "service-a", Namespace: "staging"}}}
+	d, _ := newTestDriver(divert)
+	diverted := newTestVirtualService("staging", "service-a")
+	diverted.SetAnnotations(map[string]string{
+		"a1":                                  "v1",
+		d.getDivertAnnotationName():           `{"namespace":"cindy"}`,
+		d.getDeprecatedDivertAnnotationName(): `{"namespace":"cindy"}`,
+	})
+	d, client := newTestDriver(divert, diverted)
+	expectedPatch, err := d.restoreAnnotationPatch()
+	require.NoError(t, err)
+
+	err = d.Destroy(context.Background())
+
+	require.NoError(t, err)
+	require.Equal(t, []k8sTesting.Action{
+		k8sTesting.NewPatchAction(virtualservices.Resource, "staging", "service-a", k8sTypes.MergePatchType, expectedPatch),
+	}, client.Actions())
+	vs, err := virtualservices.Get(context.Background(), "service-a", "staging", client)
+	require.NoError(t, err)
+	require.Equal(t, newTestVirtualService("staging", "service-a").Object, vs.Object)
+}
+
+func TestDestroy_VirtualServiceNotFound(t *testing.T) {
+	divert := model.DivertDeploy{VirtualServices: []model.DivertVirtualService{{Name: "service-a", Namespace: "staging"}}}
+	d, _ := newTestDriver(divert)
+
+	err := d.Destroy(context.Background())
+
+	require.True(t, k8sErrors.IsNotFound(err))
+}
+
+func TestDeploy_Host(t *testing.T) {
+	divert := model.DivertDeploy{Hosts: []model.DivertHost{{VirtualService: "service-a", Namespace: "staging"}}}
+	d, client := newTestDriver(divert, newTestVirtualService("staging", "service-a"))
+
+	err := d.Deploy(context.Background())
+
+	require.NoError(t, err)
+	expected := newTestDivertedHost("service-a.staging.svc.cluster.local")
+	require.Equal(t, []k8sTesting.Action{
+		k8sTesting.NewCreateAction(virtualservices.Resource, "cindy", expected),
+	}, writes(client))
+	shared, err := virtualservices.Get(context.Background(), "service-a", "staging", client)
+	require.NoError(t, err)
+	require.Equal(t, newTestVirtualService("staging", "service-a").Object, shared.Object)
+}
+
+// The copy of a previous deploy is updated with the virtual service of the shared namespace as it is now
+func TestDeploy_HostAlreadyDiverted(t *testing.T) {
+	divert := model.DivertDeploy{Hosts: []model.DivertHost{{VirtualService: "service-a", Namespace: "staging"}}}
+	previous := newTestDivertedHost("old-service.staging.svc.cluster.local")
+	previous.SetResourceVersion("previous-version")
+	d, client := newTestDriver(divert, newTestVirtualService("staging", "service-a"), previous)
+
+	err := d.Deploy(context.Background())
+
+	require.NoError(t, err)
+	expected := newTestDivertedHost("service-a.staging.svc.cluster.local")
+	expected.SetResourceVersion("previous-version")
+	require.Equal(t, []k8sTesting.Action{
+		k8sTesting.NewUpdateAction(virtualservices.Resource, "cindy", expected),
+	}, writes(client))
+}
+
+// A virtual service of the developer namespace that Okteto didn't create is not replaced
+func TestDeploy_HostWithItsOwnVirtualService(t *testing.T) {
+	divert := model.DivertDeploy{Hosts: []model.DivertHost{{VirtualService: "service-a", Namespace: "staging"}}}
+	own := newTestVirtualService("cindy", "service-a")
+	d, client := newTestDriver(divert, newTestVirtualService("staging", "service-a"), own)
+
+	err := d.Deploy(context.Background())
+
+	require.NoError(t, err)
+	require.Empty(t, writes(client))
+}
+
+func TestDeploy_HostNotFound(t *testing.T) {
+	divert := model.DivertDeploy{Hosts: []model.DivertHost{{VirtualService: "service-a", Namespace: "staging"}}}
+	d, client := newTestDriver(divert)
+
+	err := d.Deploy(context.Background())
+
+	require.True(t, k8sErrors.IsNotFound(err))
+	require.Empty(t, writes(client))
 }

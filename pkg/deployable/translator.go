@@ -14,16 +14,24 @@
 package deployable
 
 import (
+	"encoding/json"
 	"fmt"
 
 	"github.com/okteto/okteto/pkg/divert"
 	"github.com/okteto/okteto/pkg/k8s/labels"
+	oktetoLog "github.com/okteto/okteto/pkg/log"
 	"github.com/okteto/okteto/pkg/model"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	apiv1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+)
+
+const (
+	istioNetworkingGroup = "networking.istio.io"
+	virtualServiceKind   = "VirtualService"
 )
 
 // Translator modifies Kubernetes runtime.Object by adding labels and applying transformations
@@ -39,13 +47,14 @@ func newTranslator(name string, divertDriver divert.Driver) *Translator {
 	}
 }
 
-// Modify modifies the runtime.Object by adding labels and applying transformations
-func (t *Translator) Modify(obj runtime.Object) error {
-	return t.modifyObject(obj)
+// Modify modifies the runtime.Object by adding labels and applying transformations. The namespace is the one of the
+// request that sends it, which is empty for the resources that are not namespaced
+func (t *Translator) Modify(obj runtime.Object, namespace string) error {
+	return t.modifyObject(obj, namespace)
 }
 
 // modifyObject modifies the runtime.Object by adding labels and applying transformations
-func (t *Translator) modifyObject(obj runtime.Object) error {
+func (t *Translator) modifyObject(obj runtime.Object, namespace string) error {
 	// Add metadata labels
 	if err := t.addMetadataLabels(obj); err != nil {
 		return err
@@ -69,9 +78,75 @@ func (t *Translator) modifyObject(obj runtime.Object) error {
 		}
 	case *appsv1.ReplicaSet:
 		return t.modifyPodTemplateSpec(&o.Spec.Template)
+	case *unstructured.Unstructured:
+		// Custom resources are not in the scheme, so they are decoded as unstructured objects
+		gvk := o.GroupVersionKind()
+		if gvk.Group == istioNetworkingGroup && gvk.Kind == virtualServiceKind {
+			return t.modifyVirtualService(o, namespace)
+		}
 	}
 
 	return nil
+}
+
+// modifyVirtualService applies the divert transformations to the HTTP routes of a virtual service of the given
+// namespace. The namespace of the request is the one the cluster writes it to; the one of the object is used if the
+// request has none
+func (t *Translator) modifyVirtualService(obj *unstructured.Unstructured, namespace string) error {
+	if t.divertDriver == nil {
+		return nil
+	}
+
+	routes, found, err := unstructured.NestedSlice(obj.Object, "spec", "http")
+	if err != nil || !found {
+		oktetoLog.Infof("skipping the divert of virtual service '%s': it has no valid HTTP routes", obj.GetName())
+		return nil
+	}
+	if namespace == "" {
+		namespace = obj.GetNamespace()
+	}
+	changed, err := t.divertDriver.UpdateVirtualServiceRoutes(obj.GetName(), namespace, routes)
+	if err != nil {
+		return err
+	}
+	if !changed {
+		return nil
+	}
+	return unstructured.SetNestedSlice(obj.Object, routes, "spec", "http")
+}
+
+// ModifyVirtualServiceMergePatch applies the divert transformations to the HTTP routes of a JSON merge patch of a
+// virtual service, which is what a client-side apply sends to update it. A merge patch replaces the list of routes as
+// a whole, so the routes it carries would lose what was added to them when the virtual service was created. The name
+// and namespace are the ones of the virtual service that the patch updates
+func (t *Translator) ModifyVirtualServiceMergePatch(name, namespace string, patch []byte) ([]byte, error) {
+	if t.divertDriver == nil {
+		return patch, nil
+	}
+
+	var obj map[string]interface{}
+	if err := json.Unmarshal(patch, &obj); err != nil {
+		// The patch is sent as it is: the cluster is the one that validates it
+		oktetoLog.Infof("error unmarshalling the patch of a virtual service on proxy: %s", err.Error())
+		return patch, nil
+	}
+	spec, ok := obj["spec"].(map[string]interface{})
+	if !ok {
+		return patch, nil
+	}
+	routes, ok := spec["http"].([]interface{})
+	if !ok {
+		return patch, nil
+	}
+
+	changed, err := t.divertDriver.UpdateVirtualServiceRoutes(name, namespace, routes)
+	if err != nil {
+		return nil, err
+	}
+	if !changed {
+		return patch, nil
+	}
+	return json.Marshal(obj)
 }
 
 // addMetadataLabels adds the deployed-by label to the object's metadata

@@ -17,10 +17,12 @@ import (
 	"context"
 	"testing"
 
+	"github.com/okteto/okteto/pkg/divert"
+	"github.com/okteto/okteto/pkg/divert/gatewayapi"
+	"github.com/okteto/okteto/pkg/divert/istio"
 	"github.com/okteto/okteto/pkg/model"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	istioNetworkingV1beta1 "istio.io/api/networking/v1beta1"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	apiv1 "k8s.io/api/core/v1"
@@ -35,8 +37,14 @@ func (*fakeDivertDriver) UpdatePod(podSpec apiv1.PodSpec) apiv1.PodSpec {
 	return podSpec
 }
 
-func (*fakeDivertDriver) UpdateVirtualService(vs *istioNetworkingV1beta1.VirtualService) {
-	vs.Hosts = []string{"diverted.example.com"}
+// UpdateVirtualServiceRoutes sets a header on every HTTP route
+func (*fakeDivertDriver) UpdateVirtualServiceRoutes(_, _ string, routes []interface{}) (bool, error) {
+	for _, route := range routes {
+		route.(map[string]interface{})["headers"] = map[string]interface{}{
+			"request": map[string]interface{}{"add": map[string]interface{}{"x-diverted": "true"}},
+		}
+	}
+	return len(routes) > 0, nil
 }
 
 func (*fakeDivertDriver) Deploy(_ context.Context) error {
@@ -72,7 +80,7 @@ func TestTranslatorModifyDeployment(t *testing.T) {
 	}
 
 	translator := newTranslator("test-deployer", &fakeDivertDriver{})
-	err := translator.Modify(deployment)
+	err := translator.Modify(deployment, "cindy")
 	require.NoError(t, err)
 
 	// Verify labels were added
@@ -110,7 +118,7 @@ func TestTranslatorModifyStatefulSet(t *testing.T) {
 	}
 
 	translator := newTranslator("test-deployer", &fakeDivertDriver{})
-	err := translator.Modify(sts)
+	err := translator.Modify(sts, "cindy")
 	require.NoError(t, err)
 
 	// Verify labels were added
@@ -139,7 +147,7 @@ func TestTranslatorModifyJob(t *testing.T) {
 	}
 
 	translator := newTranslator("test-deployer", &fakeDivertDriver{})
-	err := translator.Modify(job)
+	err := translator.Modify(job, "cindy")
 	require.NoError(t, err)
 
 	// Verify labels were added
@@ -173,7 +181,7 @@ func TestTranslatorModifyCronJob(t *testing.T) {
 	}
 
 	translator := newTranslator("test-deployer", &fakeDivertDriver{})
-	err := translator.Modify(cronJob)
+	err := translator.Modify(cronJob, "cindy")
 	require.NoError(t, err)
 
 	// Verify labels were added
@@ -202,7 +210,7 @@ func TestTranslatorModifyDaemonSet(t *testing.T) {
 	}
 
 	translator := newTranslator("test-deployer", nil)
-	err := translator.Modify(ds)
+	err := translator.Modify(ds, "cindy")
 	require.NoError(t, err)
 
 	// Verify labels were added
@@ -227,7 +235,7 @@ func TestTranslatorModifyReplicaSet(t *testing.T) {
 	}
 
 	translator := newTranslator("test-deployer", nil)
-	err := translator.Modify(rs)
+	err := translator.Modify(rs, "cindy")
 	require.NoError(t, err)
 
 	// Verify labels were added
@@ -252,7 +260,7 @@ func TestTranslatorModifyReplicationController(t *testing.T) {
 	}
 
 	translator := newTranslator("test-deployer", nil)
-	err := translator.Modify(rc)
+	err := translator.Modify(rc, "cindy")
 	require.NoError(t, err)
 
 	// Verify labels were added
@@ -273,7 +281,7 @@ func TestTranslatorModifyPod(t *testing.T) {
 	}
 
 	translator := newTranslator("test-deployer", nil)
-	err := translator.Modify(pod)
+	err := translator.Modify(pod, "cindy")
 	require.NoError(t, err)
 
 	// Verify labels and annotations were added
@@ -298,7 +306,7 @@ func TestTranslatorWithoutDivertDriver(t *testing.T) {
 	}
 
 	translator := newTranslator("test-deployer", nil)
-	err := translator.Modify(deployment)
+	err := translator.Modify(deployment, "cindy")
 	require.NoError(t, err)
 
 	// Verify labels were added
@@ -335,7 +343,7 @@ func TestTranslatorModifyUnstructured(t *testing.T) {
 	}
 
 	translator := newTranslator("test-deployer", nil)
-	err := translator.Modify(unstructuredObj)
+	err := translator.Modify(unstructuredObj, "cindy")
 	require.NoError(t, err)
 
 	// Verify labels were added
@@ -346,4 +354,290 @@ func TestTranslatorModifyUnstructured(t *testing.T) {
 	// Verify annotations were added
 	annotations := unstructuredObj.GetAnnotations()
 	assert.Equal(t, "true", annotations[model.OktetoSampleAnnotation])
+}
+
+func newUnstructuredVirtualService() *unstructured.Unstructured {
+	return &unstructured.Unstructured{
+		Object: map[string]interface{}{
+			"apiVersion": "networking.istio.io/v1beta1",
+			"kind":       "VirtualService",
+			"metadata": map[string]interface{}{
+				"name":      "test-vs",
+				"namespace": "default",
+			},
+			"spec": map[string]interface{}{
+				"hosts": []interface{}{"test.example.com"},
+				"http": []interface{}{
+					map[string]interface{}{
+						"route": []interface{}{
+							map[string]interface{}{
+								"destination": map[string]interface{}{
+									"host": "test",
+									"port": map[string]interface{}{"number": int64(8080)},
+								},
+							},
+						},
+						// Fields added to Istio after the version of its API that the CLI was built with for years,
+						// and one that no version knows: the typed virtual service drops the ones it doesn't know
+						"mirrors": []interface{}{
+							map[string]interface{}{
+								"destination": map[string]interface{}{"host": "shadow"},
+								"percentage":  map[string]interface{}{"value": int64(10)},
+							},
+						},
+						"rewrite": map[string]interface{}{
+							"uriRegexRewrite": map[string]interface{}{"match": "^/v1/(.*)$", "rewrite": "/$1"},
+						},
+						"fieldOfAFutureIstio": map[string]interface{}{"enabled": true},
+					},
+				},
+			},
+		},
+	}
+}
+
+func TestTranslatorModifyVirtualService(t *testing.T) {
+	vs := newUnstructuredVirtualService()
+	expected := newUnstructuredVirtualService()
+	expected.SetLabels(map[string]string{model.DeployedByLabel: "test-deployer"})
+	expected.SetAnnotations(map[string]string{model.OktetoSampleAnnotation: "true"})
+	routes, _, err := unstructured.NestedSlice(expected.Object, "spec", "http")
+	require.NoError(t, err)
+	routes[0].(map[string]interface{})["headers"] = map[string]interface{}{
+		"request": map[string]interface{}{"add": map[string]interface{}{"x-diverted": "true"}},
+	}
+	require.NoError(t, unstructured.SetNestedSlice(expected.Object, routes, "spec", "http"))
+
+	translator := newTranslator("test-deployer", &fakeDivertDriver{})
+	err = translator.Modify(vs, "cindy")
+	require.NoError(t, err)
+
+	// Every route gets the headers of the divert driver, and every other field is kept as it was, also the ones that
+	// the typed virtual service doesn't know
+	assert.Equal(t, expected.Object, vs.Object)
+}
+
+func TestTranslatorModifyVirtualServiceWithTheIstioDriver(t *testing.T) {
+	vs := newUnstructuredVirtualService()
+	driver := istio.New(&model.DivertDeploy{}, "test", "cindy", nil, nil)
+
+	translator := newTranslator("test-deployer", driver)
+	err := translator.Modify(vs, "cindy")
+	require.NoError(t, err)
+
+	routes, _, err := unstructured.NestedSlice(vs.Object, "spec", "http")
+	require.NoError(t, err)
+	require.Len(t, routes, 1)
+	route := routes[0].(map[string]interface{})
+	assert.Equal(t, map[string]interface{}{
+		"request": map[string]interface{}{"add": map[string]interface{}{"baggage": "okteto-divert=cindy"}},
+	}, route["headers"])
+	assert.Contains(t, route, "mirrors")
+	assert.Contains(t, route, "fieldOfAFutureIstio")
+}
+
+// The gateway-api driver does nothing to a virtual service, so it reaches the cluster as it was sent
+func TestTranslatorModifyVirtualServiceWithTheGatewayAPIDriver(t *testing.T) {
+	vs := newUnstructuredVirtualService()
+	expected := newUnstructuredVirtualService()
+	driver := gatewayapi.New(&model.DivertDeploy{}, "test", "cindy", nil, nil)
+
+	translator := newTranslator("test-deployer", driver)
+	err := translator.Modify(vs, "cindy")
+	require.NoError(t, err)
+
+	assert.Equal(t, expected.Object["spec"], vs.Object["spec"])
+}
+
+// The headers that a route already has are kept with the ones of the divert driver
+func TestTranslatorModifyVirtualServiceKeepsTheHeadersOfTheRoute(t *testing.T) {
+	vs := newUnstructuredVirtualService()
+	routes, _, err := unstructured.NestedSlice(vs.Object, "spec", "http")
+	require.NoError(t, err)
+	routes[0].(map[string]interface{})["headers"] = map[string]interface{}{
+		"request":  map[string]interface{}{"add": map[string]interface{}{"x-team": "api"}, "remove": []interface{}{"x-internal"}},
+		"response": map[string]interface{}{"set": map[string]interface{}{"cache-control": "no-store"}},
+	}
+	require.NoError(t, unstructured.SetNestedSlice(vs.Object, routes, "spec", "http"))
+	driver := istio.New(&model.DivertDeploy{}, "test", "cindy", nil, nil)
+
+	translator := newTranslator("test-deployer", driver)
+	err = translator.Modify(vs, "cindy")
+	require.NoError(t, err)
+
+	routes, _, err = unstructured.NestedSlice(vs.Object, "spec", "http")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]interface{}{
+		"request": map[string]interface{}{
+			"add":    map[string]interface{}{"x-team": "api", "baggage": "okteto-divert=cindy"},
+			"remove": []interface{}{"x-internal"},
+		},
+		"response": map[string]interface{}{"set": map[string]interface{}{"cache-control": "no-store"}},
+	}, routes[0].(map[string]interface{})["headers"])
+}
+
+func TestTranslatorModifyVirtualServiceWithoutRoutes(t *testing.T) {
+	vs := newUnstructuredVirtualService()
+	unstructured.RemoveNestedField(vs.Object, "spec", "http")
+	expected := vs.DeepCopy()
+
+	translator := newTranslator("test-deployer", &fakeDivertDriver{})
+	err := translator.Modify(vs, "cindy")
+	require.NoError(t, err)
+
+	assert.Equal(t, expected.Object["spec"], vs.Object["spec"])
+}
+
+func TestTranslatorModifyVirtualServiceWithoutDivertDriver(t *testing.T) {
+	vs := newUnstructuredVirtualService()
+
+	translator := newTranslator("test-deployer", nil)
+	err := translator.Modify(vs, "cindy")
+	require.NoError(t, err)
+
+	hosts, _, err := unstructured.NestedStringSlice(vs.Object, "spec", "hosts")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"test.example.com"}, hosts)
+}
+
+func TestTranslatorModifyVirtualServiceOfAnotherGroup(t *testing.T) {
+	vs := newUnstructuredVirtualService()
+	vs.SetAPIVersion("example.com/v1")
+
+	translator := newTranslator("test-deployer", &fakeDivertDriver{})
+	err := translator.Modify(vs, "cindy")
+	require.NoError(t, err)
+
+	hosts, _, err := unstructured.NestedStringSlice(vs.Object, "spec", "hosts")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"test.example.com"}, hosts)
+}
+
+func TestTranslatorModifyVirtualServiceMergePatch(t *testing.T) {
+	patch := []byte(`{"metadata":{"annotations":{"team":"api"}},"spec":{"gateways":null,"http":[{"name":"api","timeout":"20s","route":[{"destination":{"host":"echo","port":{"number":80}}}]},{"name":"web","mirrors":[{"destination":{"host":"shadow"},"percentage":{"value":10}}],"rewrite":{"uriRegexRewrite":{"match":"^/v1/(.*)$","rewrite":"/$1"}},"fieldOfAFutureIstio":{"enabled":true},"route":[{"destination":{"host":"web"}}]}]}}`)
+	driver := istio.New(&model.DivertDeploy{}, "test", "cindy", nil, nil)
+
+	translator := newTranslator("test-deployer", driver)
+	result, err := translator.ModifyVirtualServiceMergePatch("api", "cindy", patch)
+	require.NoError(t, err)
+
+	// Every route gets the divert header, and the rest of the patch is kept, including the fields it deletes and the
+	// ones that the typed virtual service doesn't know
+	assert.JSONEq(t, `{
+		"metadata": {"annotations": {"team": "api"}},
+		"spec": {
+			"gateways": null,
+			"http": [
+				{
+					"name": "api",
+					"timeout": "20s",
+					"headers": {"request": {"add": {"baggage": "okteto-divert=cindy"}}},
+					"route": [{"destination": {"host": "echo", "port": {"number": 80}}}]
+				},
+				{
+					"name": "web",
+					"headers": {"request": {"add": {"baggage": "okteto-divert=cindy"}}},
+					"mirrors": [{"destination": {"host": "shadow"}, "percentage": {"value": 10}}],
+					"rewrite": {"uriRegexRewrite": {"match": "^/v1/(.*)$", "rewrite": "/$1"}},
+					"fieldOfAFutureIstio": {"enabled": true},
+					"route": [{"destination": {"host": "web"}}]
+				}
+			]
+		}
+	}`, string(result))
+}
+
+func TestTranslatorModifyVirtualServiceMergePatchLeftAsItIs(t *testing.T) {
+	istioDriver := istio.New(&model.DivertDeploy{}, "test", "cindy", nil, nil)
+	tests := []struct {
+		driver divert.Driver
+		name   string
+		patch  string
+	}{
+		{
+			name:   "without divert driver",
+			driver: nil,
+			patch:  `{"spec":{"http":[{"route":[{"destination":{"host":"echo"}}]}]}}`,
+		},
+		{
+			name:   "gateway-api driver",
+			driver: gatewayapi.New(&model.DivertDeploy{}, "test", "cindy", nil, nil),
+			patch:  `{"spec":{"http":[{"mirrors":[{"destination":{"host":"shadow"}}],"route":[{"destination":{"host":"echo"}}]}]}}`,
+		},
+		{
+			name:   "patch without spec",
+			driver: istioDriver,
+			patch:  `{"metadata":{"annotations":{"team":"api"}}}`,
+		},
+		{
+			name:   "patch that doesn't change the routes",
+			driver: istioDriver,
+			patch:  `{"spec":{"hosts":["echo.example.com"]}}`,
+		},
+		{
+			name:   "patch that deletes the routes",
+			driver: istioDriver,
+			patch:  `{"spec":{"http":null}}`,
+		},
+		{
+			name:   "routes that are not objects",
+			driver: istioDriver,
+			patch:  `{"spec":{"http":["echo"]}}`,
+		},
+		{
+			name:   "route whose headers can't hold the divert header",
+			driver: istioDriver,
+			patch:  `{"spec":{"http":[{"headers":"echo"}]}}`,
+		},
+		{
+			name:   "routes that already have the divert header",
+			driver: istioDriver,
+			patch:  `{"spec":{"http":[{"headers":{"request":{"add":{"baggage":"okteto-divert=cindy"}}}}]}}`,
+		},
+		{
+			name:   "invalid patch",
+			driver: istioDriver,
+			patch:  `{"spec":`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			translator := newTranslator("test-deployer", tt.driver)
+
+			result, err := translator.ModifyVirtualServiceMergePatch("api", "cindy", []byte(tt.patch))
+
+			require.NoError(t, err)
+			assert.Equal(t, tt.patch, string(result))
+		})
+	}
+}
+
+// The namespace of the object is used when the request has none
+func TestTranslatorModifyVirtualServiceWithTheNamespaceOfTheObject(t *testing.T) {
+	vs := newUnstructuredVirtualService()
+	vs.SetNamespace("cindy")
+	driver := istio.New(&model.DivertDeploy{}, "test", "cindy", nil, nil)
+
+	translator := newTranslator("test-deployer", driver)
+	err := translator.Modify(vs, "")
+	require.NoError(t, err)
+
+	routes, _, err := unstructured.NestedSlice(vs.Object, "spec", "http")
+	require.NoError(t, err)
+	assert.Equal(t, map[string]interface{}{
+		"request": map[string]interface{}{"add": map[string]interface{}{"baggage": "okteto-divert=cindy"}},
+	}, routes[0].(map[string]interface{})["headers"])
+}
+
+func TestTranslatorModifyVirtualServiceOfAnotherNamespace(t *testing.T) {
+	vs := newUnstructuredVirtualService()
+	expected := newUnstructuredVirtualService()
+	driver := istio.New(&model.DivertDeploy{}, "test", "cindy", nil, nil)
+
+	translator := newTranslator("test-deployer", driver)
+	err := translator.Modify(vs, "staging")
+	require.NoError(t, err)
+
+	assert.Equal(t, expected.Object["spec"], vs.Object["spec"])
 }
