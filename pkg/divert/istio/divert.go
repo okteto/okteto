@@ -21,11 +21,11 @@ import (
 	"github.com/okteto/okteto/pkg/k8s/virtualservices"
 	oktetoLog "github.com/okteto/okteto/pkg/log"
 	"github.com/okteto/okteto/pkg/model"
-	istioNetworkingV1beta1 "istio.io/api/networking/v1beta1"
-	istioclientset "istio.io/client-go/pkg/clientset/versioned"
 	apiv1 "k8s.io/api/core/v1"
 	k8sErrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 )
 
@@ -35,11 +35,12 @@ const (
 
 // Driver istio struct for the divert driver
 type Driver struct {
-	client      kubernetes.Interface
-	istioClient istioclientset.Interface
-	name        string
-	namespace   string
-	divert      model.DivertDeploy
+	client kubernetes.Interface
+	// vsClient reads and writes virtual services as they are in the cluster, with every field
+	vsClient  dynamic.Interface
+	name      string
+	namespace string
+	divert    model.DivertDeploy
 }
 
 // DivertTransformation represents the annotation for the okteto mutation webhook to divert a virtual service
@@ -48,13 +49,13 @@ type DivertTransformation struct {
 	Routes    []string `json:"routes,omitempty"`
 }
 
-func New(divert *model.DivertDeploy, name, namespace string, c kubernetes.Interface, ic istioclientset.Interface) *Driver {
+func New(divert *model.DivertDeploy, name, namespace string, c kubernetes.Interface, vsClient dynamic.Interface) *Driver {
 	return &Driver{
-		name:        name,
-		namespace:   namespace,
-		divert:      *divert,
-		client:      c,
-		istioClient: ic,
+		name:      name,
+		namespace: namespace,
+		divert:    *divert,
+		client:    c,
+		vsClient:  vsClient,
 	}
 }
 
@@ -63,7 +64,7 @@ func (d *Driver) Deploy(ctx context.Context) error {
 		oktetoLog.Spinner(fmt.Sprintf("Diverting virtual service %s/%s...", d.divert.VirtualServices[i].Namespace, d.divert.VirtualServices[i].Name))
 		oktetoLog.StartSpinner()
 		defer oktetoLog.StopSpinner()
-		if err := d.retryTranslateDivertVirtualService(ctx, d.divert.VirtualServices[i]); err != nil {
+		if err := d.divertVirtualService(ctx, d.divert.VirtualServices[i]); err != nil {
 			return err
 		}
 		oktetoLog.StopSpinner()
@@ -91,34 +92,17 @@ func (d *Driver) Deploy(ctx context.Context) error {
 }
 
 func (d *Driver) Destroy(ctx context.Context) error {
-	var err error
 	for i := range d.divert.VirtualServices {
 		oktetoLog.Spinner(fmt.Sprintf("Restoring virtual service %s/%s...", d.divert.VirtualServices[i].Namespace, d.divert.VirtualServices[i].Name))
 		oktetoLog.StartSpinner()
 		defer oktetoLog.StopSpinner()
-		for retries := 0; retries < UPDATE_CONFLICT_RETRIES; retries++ {
-			vs, err := virtualservices.Get(ctx, d.divert.VirtualServices[i].Name, d.divert.VirtualServices[i].Namespace, d.istioClient)
-			if err != nil {
-				return err
-			}
-			restoredVS := d.restoreDivertVirtualService(vs)
-
-			err = virtualservices.Update(ctx, restoredVS, d.istioClient)
-			if err == nil {
-				oktetoLog.StopSpinner()
-				oktetoLog.Success("Virtual service '%s/%s' successfully restored", d.divert.VirtualServices[i].Namespace, d.divert.VirtualServices[i].Name)
-				break
-			}
-			if !k8sErrors.IsConflict(err) {
-				return err
-			}
-		}
-		if err != nil {
+		if err := d.restoreVirtualService(ctx, d.divert.VirtualServices[i]); err != nil {
 			return err
 		}
+		oktetoLog.StopSpinner()
+		oktetoLog.Success("Virtual service '%s/%s' successfully restored", d.divert.VirtualServices[i].Namespace, d.divert.VirtualServices[i].Name)
 	}
 	return nil
-
 }
 
 func (d *Driver) UpdatePod(pod apiv1.PodSpec) apiv1.PodSpec {
@@ -137,47 +121,75 @@ func (d *Driver) UpdatePod(pod apiv1.PodSpec) apiv1.PodSpec {
 	return pod
 }
 
-func (d *Driver) UpdateVirtualService(vs *istioNetworkingV1beta1.VirtualService) {
-	d.injectDivertHeader(vs)
-}
-
 // UpdateHTTPRoute implements the interface divert.Driver. The istio driver doesn't change HTTPRoutes
 func (*Driver) UpdateHTTPRoute(_ metav1.Object) {}
 
-func (d *Driver) retryTranslateDivertVirtualService(ctx context.Context, divertVS model.DivertVirtualService) error {
-	var err error
-	for retries := 0; retries < UPDATE_CONFLICT_RETRIES; retries++ {
-		vs, err := virtualservices.Get(ctx, divertVS.Name, divertVS.Namespace, d.istioClient)
-		if err != nil {
-			return err
-		}
-		translatedVS, err := d.translateDivertVirtualService(vs, divertVS.Routes)
-		if err != nil {
-			return err
-		}
-		err = virtualservices.Update(ctx, translatedVS, d.istioClient)
-		if err == nil {
-			return nil
-		}
-		if !k8sErrors.IsConflict(err) {
-			return err
-		}
+// UpdateVirtualServiceRoutes makes the HTTP routes of a virtual service add the divert header of the developer
+// namespace to their requests. The header is set on the routes as they were sent, so nothing has to be parsed and
+// every other field is kept. A route that is not an object, or whose headers can't hold the divert header, is left as
+// it is: the cluster is the one that validates it.
+//
+// Only the virtual services of the developer namespace get it: the requests of a virtual service of another namespace
+// are not only the ones of the developer
+func (d *Driver) UpdateVirtualServiceRoutes(name, namespace string, routes []interface{}) (bool, error) {
+	if namespace != d.namespace {
+		oktetoLog.Infof("the divert header is not added to virtual service '%s/%s': it is not in namespace '%s'", namespace, name, d.namespace)
+		return false, nil
 	}
-	return err
+	value := fmt.Sprintf("%s=%s", constants.OktetoDivertHeaderName, d.namespace)
+	changed := false
+	for i := range routes {
+		route, ok := routes[i].(map[string]interface{})
+		if !ok {
+			continue
+		}
+		current, found, err := unstructured.NestedString(route, "headers", "request", "add", constants.OktetoDivertBaggageHeader)
+		if err == nil && found && current == value {
+			continue
+		}
+		if err := d.injectDivertHeaderIntoRoute(route); err != nil {
+			oktetoLog.Infof("could not set the divert header of an HTTP route of a virtual service: %s", err.Error())
+			continue
+		}
+		changed = true
+	}
+	return changed, nil
+}
+
+// divertVirtualService adds the annotation that makes Okteto divert the routes of a virtual service of the shared
+// namespace. It is a patch with only the annotation, so the rest of the virtual service is not sent, nor changed
+func (d *Driver) divertVirtualService(ctx context.Context, divertVS model.DivertVirtualService) error {
+	patch, err := d.divertAnnotationPatch(divertVS.Routes)
+	if err != nil {
+		return err
+	}
+	return virtualservices.Patch(ctx, divertVS.Name, divertVS.Namespace, patch, d.vsClient)
+}
+
+// restoreVirtualService removes the divert annotations of a virtual service of the shared namespace
+func (d *Driver) restoreVirtualService(ctx context.Context, divertVS model.DivertVirtualService) error {
+	patch, err := d.restoreAnnotationPatch()
+	if err != nil {
+		return err
+	}
+	return virtualservices.Patch(ctx, divertVS.Name, divertVS.Namespace, patch, d.vsClient)
 }
 
 func (d *Driver) retryTranslateDivertHost(ctx context.Context, divertHost model.DivertHost) error {
 	var err error
 	for retries := 0; retries < UPDATE_CONFLICT_RETRIES; retries++ {
-		vs, err := virtualservices.Get(ctx, divertHost.VirtualService, divertHost.Namespace, d.istioClient)
+		vs, err := virtualservices.Get(ctx, divertHost.VirtualService, divertHost.Namespace, d.vsClient)
 		if err != nil {
 			return err
 		}
-		translatedVS := d.translateDivertHost(vs)
+		translatedVS, err := d.translateDivertHost(vs)
+		if err != nil {
+			return err
+		}
 
-		devVS, err := virtualservices.Get(ctx, divertHost.VirtualService, d.namespace, d.istioClient)
+		devVS, err := virtualservices.Get(ctx, divertHost.VirtualService, d.namespace, d.vsClient)
 		if k8sErrors.IsNotFound(err) {
-			err = virtualservices.Create(ctx, translatedVS, d.istioClient)
+			err = virtualservices.Create(ctx, translatedVS, d.vsClient)
 			if err == nil {
 				return nil
 			}
@@ -186,14 +198,17 @@ func (d *Driver) retryTranslateDivertHost(ctx context.Context, divertHost model.
 			}
 			return err
 		}
+		if err != nil {
+			return err
+		}
 
-		if devVS.Labels[model.OktetoAutoCreateAnnotation] != "true" {
+		if devVS.GetLabels()[model.OktetoAutoCreateAnnotation] != "true" {
 			oktetoLog.Infof("Ignoring host '%s/%s', virtual service '%s/%s'", divertHost.Namespace, divertHost.VirtualService, d.namespace, divertHost.VirtualService)
 			return nil
 		}
 
-		translatedVS.ResourceVersion = devVS.ResourceVersion
-		err = virtualservices.Update(ctx, translatedVS, d.istioClient)
+		translatedVS.SetResourceVersion(devVS.GetResourceVersion())
+		err = virtualservices.Update(ctx, translatedVS, d.vsClient)
 		if err == nil {
 			return nil
 		}
