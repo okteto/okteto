@@ -16,7 +16,6 @@ package deployable
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 
 	"github.com/okteto/okteto/pkg/divert"
 	"github.com/okteto/okteto/pkg/k8s/labels"
@@ -26,6 +25,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	apiv1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -211,20 +211,45 @@ func (t *Translator) ModifyHTTPRouteMergePatch(name, namespace string, patch []b
 		return patch, nil
 	}
 
-	obj := map[string]interface{}{}
+	var obj map[string]interface{}
 	if err := json.Unmarshal(patch, &obj); err != nil {
 		// The patch is sent as it is: the cluster is the one that validates it
 		oktetoLog.Infof("error unmarshalling the patch of an HTTPRoute on proxy: %s", err.Error())
 		return patch, nil
 	}
-	route := &unstructured.Unstructured{Object: obj}
-	original := route.GetAnnotations()
-	t.divertDriver.UpdateHTTPRoute(namespace, route)
-	if maps.Equal(original, route.GetAnnotations()) {
+	if obj == nil {
 		return patch, nil
+	}
+
+	// The driver gets the metadata of the patch without its annotations, so the ones it sets are the ones to add. They
+	// are added to the patch as it was sent: its null annotations are the ones it removes, and they have to stay null
+	patched := &unstructured.Unstructured{Object: obj}
+	route := &metav1.ObjectMeta{
+		Name:            name,
+		Namespace:       namespace,
+		Labels:          patched.GetLabels(),
+		OwnerReferences: patched.GetOwnerReferences(),
+	}
+	t.divertDriver.UpdateHTTPRoute(namespace, route)
+	if len(route.Annotations) == 0 {
+		return patch, nil
+	}
+	annotations := childObject(childObject(obj, "metadata"), "annotations")
+	for key, value := range route.Annotations {
+		annotations[key] = value
 	}
 	oktetoLog.Infof("added the divert header annotation to the patch of HTTPRoute '%s/%s'", namespace, name)
 	return json.Marshal(obj)
+}
+
+// childObject returns the object in the given field of a JSON object, which is created if it is missing or null
+func childObject(obj map[string]interface{}, field string) map[string]interface{} {
+	child, ok := obj[field].(map[string]interface{})
+	if !ok {
+		child = map[string]interface{}{}
+		obj[field] = child
+	}
+	return child
 }
 
 // modifyPodTemplateSpec modifies a PodTemplateSpec by adding labels and applying divert transformations

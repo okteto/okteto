@@ -709,3 +709,17 @@ func TestTranslatorModifyVirtualServiceOfAnotherNamespace(t *testing.T) {
 
 	assert.Equal(t, expected.Object["spec"], vs.Object["spec"])
 }
+
+// The patches that the proxy can't add the annotation to are sent as they are
+func TestModifyHTTPRouteMergePatchSendsOtherPatchesAsTheyAre(t *testing.T) {
+	for _, patch := range []string{`null`, `[]`, `{"spec":`} {
+		t.Run(patch, func(t *testing.T) {
+			translator := &Translator{divertDriver: &fakeDivertDriver{}}
+
+			result, err := translator.ModifyHTTPRouteMergePatch("web", "cindy", []byte(patch))
+
+			require.NoError(t, err)
+			require.Equal(t, patch, string(result))
+		})
+	}
+}

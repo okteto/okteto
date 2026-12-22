@@ -824,6 +824,23 @@ func TestProxyHandlerDivertsHTTPRoutesOfTheDeveloperNamespace(t *testing.T) {
 			expected:    map[string]interface{}{model.OktetoDivertHeaderAnnotation: "cindy"},
 		},
 		{
+			// null is how a merge patch removes an annotation
+			name:        "merge patch that removes an annotation",
+			method:      http.MethodPatch,
+			path:        "/apis/gateway.networking.k8s.io/v1/namespaces/cindy/httproutes/web",
+			contentType: "application/merge-patch+json",
+			body:        `{"metadata":{"annotations":{"old":null,"team":"web"}},"spec":{"hostnames":["web.example.com"]}}`,
+			expected:    map[string]interface{}{model.OktetoDivertHeaderAnnotation: "cindy", "old": nil, "team": "web"},
+		},
+		{
+			name:        "merge patch that removes the annotations",
+			method:      http.MethodPatch,
+			path:        "/apis/gateway.networking.k8s.io/v1/namespaces/cindy/httproutes/web",
+			contentType: "application/merge-patch+json",
+			body:        `{"metadata":{"annotations":null},"spec":{"hostnames":["web.example.com"]}}`,
+			expected:    map[string]interface{}{model.OktetoDivertHeaderAnnotation: "cindy"},
+		},
+		{
 			name:        "create in another namespace",
 			method:      http.MethodPost,
 			path:        "/apis/gateway.networking.k8s.io/v1/namespaces/staging/httproutes",
