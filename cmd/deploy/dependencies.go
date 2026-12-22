@@ -18,12 +18,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	pipelineCMD "github.com/okteto/okteto/cmd/pipeline"
+	"github.com/okteto/okteto/pkg/constants"
 	"github.com/okteto/okteto/pkg/deps"
 	"github.com/okteto/okteto/pkg/env"
 	oktetoErrors "github.com/okteto/okteto/pkg/errors"
@@ -242,6 +244,8 @@ type pipelineDependencyRunner struct {
 	environ  []string
 	timeout  time.Duration
 	redeploy bool
+	// noDivert makes the dependencies ignore the divert configuration of their manifests, and of their dependencies
+	noDivert bool
 }
 
 func newPipelineDependencyRunner(pipeline pipelineCMD.DeployerInterface, envVarsOf deployedDependencyEnvVarsGetter, section deps.ManifestSection, opts *Options, namespace, parentWorkflowID string) *pipelineDependencyRunner {
@@ -254,6 +258,7 @@ func newPipelineDependencyRunner(pipeline pipelineCMD.DeployerInterface, envVars
 		variables:        opts.Variables,
 		timeout:          opts.Timeout,
 		redeploy:         opts.Dependencies,
+		noDivert:         opts.NoDivert,
 		environ:          os.Environ(),
 	}
 }
@@ -279,6 +284,11 @@ func (r *pipelineDependencyRunner) Run(ctx context.Context, name string, dep *de
 	}
 	if err := d.ExpandVarsFrom(environ, r.variables); err != nil {
 		return fmt.Errorf("could not expand variables in dependencies: %w", err)
+	}
+	if r.noDivert {
+		// The one of the manifest is removed: the variables are sorted by value too, so it could override this one
+		d.Variables = slices.DeleteFunc(d.Variables, func(v env.Var) bool { return v.Name == constants.OktetoDivertEnvVar })
+		d.Variables = append(d.Variables, env.Var{Name: constants.OktetoDivertEnvVar, Value: "false"})
 	}
 
 	return r.pipeline.ExecuteDeployPipeline(ctx, &pipelineCMD.DeployOptions{
