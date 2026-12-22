@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -102,12 +103,17 @@ func (d *Driver) Deploy(ctx context.Context) error {
 		return fmt.Errorf("error deleting orphan divert resources: %w", err)
 	}
 
-	if err := d.waitUntilApplied(ctx, diverts); err != nil {
+	pending, err := d.waitUntilApplied(ctx, diverts)
+	if err != nil {
 		return err
 	}
 
 	oktetoLog.StopSpinner()
 	for _, div := range diverts {
+		if slices.Contains(pending, div.Name) {
+			oktetoLog.Information("%s configured to be diverted, but your Okteto instance hasn't confirmed it yet", describe(div))
+			continue
+		}
 		oktetoLog.Success("%s successfully diverted", describe(div))
 	}
 	return nil
@@ -241,6 +247,14 @@ func describe(div *k8s.Divert) string {
 	return fmt.Sprintf("Service '%s/%s'", div.Spec.SharedNamespace, div.Spec.Service)
 }
 
+// divertError returns the error of a divert resource that can't be applied, to be shown to the user
+func divertError(div *k8s.Divert, err error) error {
+	if div.IsHost() {
+		return fmt.Errorf("error diverting host %s/%s: %w", div.Spec.SharedNamespace, div.Spec.HTTPRoute, err)
+	}
+	return fmt.Errorf("error diverting service %s/%s: %w", div.Spec.SharedNamespace, div.Spec.Service, err)
+}
+
 func (d *Driver) deployDivertResources(ctx context.Context, diverts []*k8s.Divert) error {
 	for _, div := range diverts {
 		select {
@@ -255,12 +269,9 @@ func (d *Driver) deployDivertResources(ctx context.Context, diverts []*k8s.Diver
 			if err := d.divertManager.CreateOrUpdate(ctx, div); err != nil {
 				oktetoLog.Infof("error creating or updating divert resource '%s/%s': %s", div.Namespace, div.Name, err)
 				if isHostDivertNotSupported(div, err) {
-					return fmt.Errorf("error diverting host %s/%s: your Okteto instance doesn't support 'deploy.divert.hosts' with HTTPRoutes, upgrade it to a version that supports it and make sure the Okteto CRDs of the cluster are up to date: %w", div.Spec.SharedNamespace, div.Spec.HTTPRoute, err)
+					err = fmt.Errorf("your Okteto instance doesn't support 'deploy.divert.hosts' with HTTPRoutes, upgrade it to a version that supports it and make sure the Okteto CRDs of the cluster are up to date: %w", err)
 				}
-				if div.IsHost() {
-					return fmt.Errorf("error diverting host %s/%s: %w", div.Spec.SharedNamespace, div.Spec.HTTPRoute, err)
-				}
-				return fmt.Errorf("error diverting service %s/%s: %w", div.Spec.SharedNamespace, div.Spec.Service, err)
+				return divertError(div, err)
 			}
 			oktetoLog.Debugf("Divert resource '%s/%s' created or updated", div.Namespace, div.Name)
 		}
@@ -271,11 +282,11 @@ func (d *Driver) deployDivertResources(ctx context.Context, diverts []*k8s.Diver
 
 // waitUntilApplied waits for the Okteto instance to report that it applied the given divert resources, and fails
 // with its reason if it rejected one, like the divert of a service that its owner didn't share. The Okteto instances
-// that don't report the status of the divert resources apply them silently: after readyTimeout, the divert resources
-// without a status are taken as applied.
-func (d *Driver) waitUntilApplied(ctx context.Context, diverts []*k8s.Divert) error {
+// that don't report the status of the divert resources apply them silently, so it is not an error that some have no
+// status after readyTimeout: their names are returned.
+func (d *Driver) waitUntilApplied(ctx context.Context, diverts []*k8s.Divert) ([]string, error) {
 	if len(diverts) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	timeout := time.NewTimer(d.readyTimeout)
@@ -285,47 +296,44 @@ func (d *Driver) waitUntilApplied(ctx context.Context, diverts []*k8s.Divert) er
 	for {
 		existing, err := d.divertManager.List(ctx, d.namespace)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		pending, err := checkApplied(diverts, existing)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if !pending {
-			return nil
+		if len(pending) == 0 {
+			return nil, nil
 		}
 
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return nil, ctx.Err()
 		case <-timeout.C:
 			oktetoLog.Infof("the status of the divert resources was not reported after %s, continuing", d.readyTimeout)
-			return nil
+			return pending, nil
 		case <-ticker.C:
 		}
 	}
 }
 
 // checkApplied looks for the status of the declared divert resources in the existing ones. It returns an error if
-// one was rejected, and whether the status of any of them is still unknown
-func checkApplied(declared, existing []*k8s.Divert) (bool, error) {
+// one was rejected, and the names of the ones whose status is still unknown
+func checkApplied(declared, existing []*k8s.Divert) ([]string, error) {
 	byName := make(map[string]*k8s.Divert, len(existing))
 	for _, div := range existing {
 		byName[div.Name] = div
 	}
 
-	pending := false
+	var pending []string
 	for _, div := range declared {
 		ready := readyCondition(byName[div.Name])
 		if ready == nil {
-			pending = true
+			pending = append(pending, div.Name)
 			continue
 		}
 		if ready.Status == metav1.ConditionFalse {
-			if div.IsHost() {
-				return false, fmt.Errorf("error diverting host %s/%s: %s", div.Spec.SharedNamespace, div.Spec.HTTPRoute, ready.Message)
-			}
-			return false, fmt.Errorf("error diverting service %s/%s: %s", div.Spec.SharedNamespace, div.Spec.Service, ready.Message)
+			return nil, divertError(div, errors.New(ready.Message))
 		}
 	}
 	return pending, nil

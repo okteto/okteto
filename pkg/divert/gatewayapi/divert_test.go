@@ -700,9 +700,10 @@ func newWaitingDriver(dm DivertManager) *Driver {
 func Test_waitUntilApplied_Nothing(t *testing.T) {
 	dm := &fakeDivertManager{}
 
-	err := newWaitingDriver(dm).waitUntilApplied(context.Background(), nil)
+	pending, err := newWaitingDriver(dm).waitUntilApplied(context.Background(), nil)
 
 	require.NoError(t, err)
+	require.Empty(t, pending)
 	dm.AssertNotCalled(t, "List", mock.Anything, mock.Anything)
 }
 
@@ -712,9 +713,10 @@ func Test_waitUntilApplied_RejectedHost(t *testing.T) {
 	dm := &fakeDivertManager{}
 	dm.On("List", mock.Anything, "cindy").Return([]*k8s.Divert{rejected}, nil).Once()
 
-	err := newWaitingDriver(dm).waitUntilApplied(context.Background(), []*k8s.Divert{host})
+	pending, err := newWaitingDriver(dm).waitUntilApplied(context.Background(), []*k8s.Divert{host})
 
 	require.EqualError(t, err, "error diverting host staging/frontend: HTTPRoute 'staging/frontend' not found")
+	require.Empty(t, pending)
 }
 
 func Test_waitUntilApplied_WaitsForTheStatus(t *testing.T) {
@@ -728,9 +730,10 @@ func Test_waitUntilApplied_WaitsForTheStatus(t *testing.T) {
 	dm.On("List", mock.Anything, "cindy").Return([]*k8s.Divert{stale}, nil).Once()
 	dm.On("List", mock.Anything, "cindy").Return([]*k8s.Divert{withReady(api.DeepCopy(), metav1.ConditionTrue, "applied")}, nil).Once()
 
-	err := newWaitingDriver(dm).waitUntilApplied(context.Background(), []*k8s.Divert{api})
+	pending, err := newWaitingDriver(dm).waitUntilApplied(context.Background(), []*k8s.Divert{api})
 
 	require.NoError(t, err)
+	require.Empty(t, pending)
 	dm.AssertExpectations(t)
 }
 
@@ -741,9 +744,25 @@ func Test_waitUntilApplied_InstanceWithoutStatus(t *testing.T) {
 	d := newWaitingDriver(dm)
 	d.readyTimeout = 20 * time.Millisecond
 
-	err := d.waitUntilApplied(context.Background(), []*k8s.Divert{api})
+	pending, err := d.waitUntilApplied(context.Background(), []*k8s.Divert{api})
 
 	require.NoError(t, err)
+	require.Equal(t, []string{"test.service.api"}, pending)
+}
+
+// Only the divert resources without a status are not confirmed
+func Test_waitUntilApplied_SomeWithoutStatus(t *testing.T) {
+	api := newDivert("test.service.api", k8s.DivertSpec{Service: "api", SharedNamespace: "staging"})
+	web := newDivert("test.service.web", k8s.DivertSpec{Service: "web", SharedNamespace: "staging"})
+	dm := &fakeDivertManager{}
+	dm.On("List", mock.Anything, "cindy").Return([]*k8s.Divert{withReady(api.DeepCopy(), metav1.ConditionTrue, "applied"), web.DeepCopy()}, nil)
+	d := newWaitingDriver(dm)
+	d.readyTimeout = 20 * time.Millisecond
+
+	pending, err := d.waitUntilApplied(context.Background(), []*k8s.Divert{api, web})
+
+	require.NoError(t, err)
+	require.Equal(t, []string{"test.service.web"}, pending)
 }
 
 func Test_waitUntilApplied_ListError(t *testing.T) {
@@ -751,9 +770,10 @@ func Test_waitUntilApplied_ListError(t *testing.T) {
 	dm := &fakeDivertManager{}
 	dm.On("List", mock.Anything, "cindy").Return([]*k8s.Divert{}, assert.AnError).Once()
 
-	err := newWaitingDriver(dm).waitUntilApplied(context.Background(), []*k8s.Divert{api})
+	pending, err := newWaitingDriver(dm).waitUntilApplied(context.Background(), []*k8s.Divert{api})
 
 	require.ErrorIs(t, err, assert.AnError)
+	require.Empty(t, pending)
 }
 
 func Test_waitUntilApplied_ContextCancelled(t *testing.T) {
@@ -766,9 +786,10 @@ func Test_waitUntilApplied_ContextCancelled(t *testing.T) {
 	d.readyTimeout = time.Minute
 	d.readyInterval = time.Minute
 
-	err := d.waitUntilApplied(ctx, []*k8s.Divert{api})
+	pending, err := d.waitUntilApplied(ctx, []*k8s.Divert{api})
 
 	require.ErrorIs(t, err, context.Canceled)
+	require.Empty(t, pending)
 }
 
 func Test_Deploy_ListError(t *testing.T) {
