@@ -350,7 +350,7 @@ $ okteto deploy --no-build=true`,
 	cmd.Flags().BoolVarP(&options.Dependencies, "dependencies", "", false, "force deployment of repositories in the 'dependencies' section")
 	cmd.Flags().BoolVarP(&options.RunWithoutBash, "no-bash", "", false, "execute the command using the container's default shell instead of bash")
 	cmd.Flags().BoolVarP(&options.RunInRemote, "remote", "", false, "run the deploy commands using Remote Execution")
-	cmd.Flags().BoolVarP(&divert, "divert", "", true, "apply the 'divert' section of the Okteto Manifest, also in the okteto deploys of its commands and in its dependencies. With --divert=false, the divert resources of a previous deploy are not removed")
+	cmd.Flags().BoolVarP(&divert, "divert", "", true, "apply the 'divert' section of the Okteto Manifest, also in the okteto deploys of its commands and in its dependencies. The section is also ignored if the OKTETO_DIVERT variable is false, whatever the value of this flag. Ignoring it does not remove the divert resources of a previous deploy")
 
 	cmd.Flags().BoolVarP(&options.Wait, "wait", "w", false, "wait until the deployment finishes and pods are healthy")
 	cmd.Flags().DurationVarP(&options.Timeout, "timeout", "t", getDefaultTimeout(), "the maximum time to wait for each dependency and, when using --wait, for the resources of the deployment to be healthy")

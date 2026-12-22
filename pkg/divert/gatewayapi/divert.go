@@ -148,13 +148,13 @@ func (d *Driver) UpdatePod(pod apiv1.PodSpec) apiv1.PodSpec {
 
 	// Add or update environment variables for all containers
 	for i := range pod.InitContainers {
-		updateEnvVar(&pod.InitContainers[i].Env, constants.OktetoOverlayEnvironmentEnvVar, sharedNamespace)
-		updateEnvVar(&pod.InitContainers[i].Env, constants.OktetoDivertedEnvironmentEnvVar, d.namespace)
+		updateEnvVar(&pod.InitContainers[i].Env, constants.OktetoSharedEnvironmentEnvVar, sharedNamespace)
+		updateEnvVar(&pod.InitContainers[i].Env, constants.OktetoOverlayEnvironmentEnvVar, d.namespace)
 	}
 
 	for i := range pod.Containers {
-		updateEnvVar(&pod.Containers[i].Env, constants.OktetoOverlayEnvironmentEnvVar, sharedNamespace)
-		updateEnvVar(&pod.Containers[i].Env, constants.OktetoDivertedEnvironmentEnvVar, d.namespace)
+		updateEnvVar(&pod.Containers[i].Env, constants.OktetoSharedEnvironmentEnvVar, sharedNamespace)
+		updateEnvVar(&pod.Containers[i].Env, constants.OktetoOverlayEnvironmentEnvVar, d.namespace)
 	}
 
 	return pod

@@ -195,12 +195,12 @@ const (
 	// internal routes through. It's empty when the installation doesn't publish a valid one
 	OktetoInternalAPIIPEnvVar = "OKTETO_INTERNAL_API_IP"
 
-	// OktetoOverlayEnvironmentEnvVar Env variable containing the namespaces that divert diverts from, separated by
+	// OktetoSharedEnvironmentEnvVar Env variable containing the namespaces that divert diverts from, separated by
 	// commas
-	OktetoOverlayEnvironmentEnvVar = "OKTETO_OVERLAY_ENVIRONMENT"
+	OktetoSharedEnvironmentEnvVar = "OKTETO_SHARED_ENVIRONMENT"
 
-	// OktetoDivertedEnvironmentEnvVar Env variable containing the namespace of the diverted environment in divert
-	OktetoDivertedEnvironmentEnvVar = "OKTETO_DIVERTED_ENVIRONMENT"
+	// OktetoOverlayEnvironmentEnvVar Env variable containing the namespace of the developer in divert
+	OktetoOverlayEnvironmentEnvVar = "OKTETO_OVERLAY_ENVIRONMENT"
 
 	// OktetoForceRedeployDependencies defines whether a deploy operation should redeploy dependencies
 	OktetoForceRedeployDependencies = "OKTETO_FORCE_DEPLOY_DEPENDENCIES_FLAG"
