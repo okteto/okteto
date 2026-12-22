@@ -21,7 +21,6 @@ import (
 	"github.com/okteto/okteto/pkg/divert/gatewayapi"
 	"github.com/okteto/okteto/pkg/divert/istio"
 	oktetoErrors "github.com/okteto/okteto/pkg/errors"
-	"github.com/okteto/okteto/pkg/log/io"
 	"github.com/okteto/okteto/pkg/model"
 	"github.com/okteto/okteto/pkg/okteto"
 	"github.com/stretchr/testify/require"
@@ -53,7 +52,7 @@ func setOktetoContext(t *testing.T, isOkteto bool) {
 func TestNew_NotOktetoContext(t *testing.T) {
 	setOktetoContext(t, false)
 
-	d, err := New(&model.DivertDeploy{Driver: constants.OktetoDivertGatewayAPIDriver}, "app", "test", fake.NewSimpleClientset(), io.NewIOController())
+	d, err := New(&model.DivertDeploy{Driver: constants.OktetoDivertGatewayAPIDriver}, "app", "test", fake.NewSimpleClientset())
 
 	require.ErrorIs(t, err, oktetoErrors.ErrDivertNotSupported)
 	require.Nil(t, d)
@@ -62,7 +61,7 @@ func TestNew_NotOktetoContext(t *testing.T) {
 func TestNew_GatewayAPIDriver(t *testing.T) {
 	setOktetoContext(t, true)
 
-	d, err := New(&model.DivertDeploy{Driver: constants.OktetoDivertGatewayAPIDriver, Services: []model.DivertService{{Name: "api", Namespace: "staging"}}}, "app", "test", fake.NewSimpleClientset(), io.NewIOController())
+	d, err := New(&model.DivertDeploy{Driver: constants.OktetoDivertGatewayAPIDriver, Services: []model.DivertService{{Name: "api", Namespace: "staging"}}}, "app", "test", fake.NewSimpleClientset())
 
 	require.NoError(t, err)
 	require.IsType(t, &gatewayapi.Driver{}, d)
@@ -71,7 +70,7 @@ func TestNew_GatewayAPIDriver(t *testing.T) {
 // The context of these tests is the one of an Okteto instance without the divert resources
 func TestNew_GatewayAPIDriver_InstanceWithoutDivertResources(t *testing.T) {
 	setOktetoContext(t, true)
-	d, err := New(&model.DivertDeploy{Driver: constants.OktetoDivertGatewayAPIDriver, Services: []model.DivertService{{Name: "api", Namespace: "staging"}}}, "app", "test", fake.NewSimpleClientset(), io.NewIOController())
+	d, err := New(&model.DivertDeploy{Driver: constants.OktetoDivertGatewayAPIDriver, Services: []model.DivertService{{Name: "api", Namespace: "staging"}}}, "app", "test", fake.NewSimpleClientset())
 	require.NoError(t, err)
 
 	err = d.Deploy(context.Background())
@@ -83,7 +82,7 @@ func TestNew_GatewayAPIDriver_InstanceWithDivertResources(t *testing.T) {
 	setOktetoContext(t, true)
 	okteto.GetContext().DivertCRDSEnabled = true
 
-	d, err := New(&model.DivertDeploy{Driver: constants.OktetoDivertGatewayAPIDriver, Services: []model.DivertService{{Name: "api", Namespace: "staging"}}}, "app", "test", fake.NewSimpleClientset(), io.NewIOController())
+	d, err := New(&model.DivertDeploy{Driver: constants.OktetoDivertGatewayAPIDriver, Services: []model.DivertService{{Name: "api", Namespace: "staging"}}}, "app", "test", fake.NewSimpleClientset())
 
 	require.NoError(t, err)
 	require.IsType(t, &gatewayapi.Driver{}, d)
@@ -92,7 +91,7 @@ func TestNew_GatewayAPIDriver_InstanceWithDivertResources(t *testing.T) {
 func TestNew_IstioDriver(t *testing.T) {
 	setOktetoContext(t, true)
 
-	d, err := New(&model.DivertDeploy{Driver: constants.OktetoDivertIstioDriver}, "app", "test", fake.NewSimpleClientset(), io.NewIOController())
+	d, err := New(&model.DivertDeploy{Driver: constants.OktetoDivertIstioDriver}, "app", "test", fake.NewSimpleClientset())
 
 	require.NoError(t, err)
 	require.IsType(t, &istio.Driver{}, d)
@@ -102,7 +101,7 @@ func TestNew_IstioDriver(t *testing.T) {
 func TestNew_LegacyNginxDriver(t *testing.T) {
 	setOktetoContext(t, true)
 
-	d, err := New(&model.DivertDeploy{Driver: "nginx", Services: []model.DivertService{{Name: "api", Namespace: "staging"}}}, "app", "test", fake.NewSimpleClientset(), io.NewIOController())
+	d, err := New(&model.DivertDeploy{Driver: "nginx", Services: []model.DivertService{{Name: "api", Namespace: "staging"}}}, "app", "test", fake.NewSimpleClientset())
 
 	require.NoError(t, err)
 	require.IsType(t, &gatewayapi.Driver{}, d)
@@ -130,7 +129,7 @@ func TestNew_UnsupportedDriver(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			setOktetoContext(t, true)
 
-			d, err := New(&model.DivertDeploy{Driver: tt.driver}, "app", "test", fake.NewSimpleClientset(), io.NewIOController())
+			d, err := New(&model.DivertDeploy{Driver: tt.driver}, "app", "test", fake.NewSimpleClientset())
 
 			require.EqualError(t, err, tt.expectedErr)
 			require.Nil(t, d)

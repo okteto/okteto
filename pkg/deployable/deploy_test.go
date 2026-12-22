@@ -878,7 +878,7 @@ func TestRunDeployWithoutDivertPassesNoDivertConfigurationToTheCommands(t *testi
 }
 
 // The okteto deploys run by the commands of a deploy with --divert=false ignore their divert configuration too
-func TestRunDeployWithDivertDisabledPassesItToTheCommands(t *testing.T) {
+func TestRunDeployWithNoDivertPassesItToTheCommands(t *testing.T) {
 	setFakeOktetoContext(t)
 	exec := &fakeDestroyExecutor{}
 	r := newCatalogTestDeployRunner(exec, &fakeCmapHandler{})
@@ -887,8 +887,8 @@ func TestRunDeployWithDivertDisabledPassesItToTheCommands(t *testing.T) {
 		Name:      "test",
 		Namespace: "test",
 		Deployable: Entity{
-			Commands:       []model.DeployCommand{{Name: "deploy", Command: "okteto deploy -f app/okteto.yml"}},
-			DivertDisabled: true,
+			Commands: []model.DeployCommand{{Name: "deploy", Command: "okteto deploy -f app/okteto.yml"}},
+			NoDivert: true,
 		},
 	})
 

@@ -94,10 +94,10 @@ func (rd *remoteDeployer) Deploy(ctx context.Context, deployOptions *Options) er
 	}
 
 	dep := deployable.Entity{
-		Divert:         deployOptions.Manifest.Deploy.Divert,
-		Commands:       deployOptions.Manifest.Deploy.Commands,
-		External:       deployOptions.Manifest.External,
-		DivertDisabled: deployOptions.NoDivert,
+		Divert:   deployOptions.Manifest.Deploy.Divert,
+		Commands: deployOptions.Manifest.Deploy.Commands,
+		External: deployOptions.Manifest.External,
+		NoDivert: deployOptions.NoDivert,
 	}
 	if dep.IsEmpty() {
 		rd.ioCtrl.Logger().Info("no deployable entities found in the manifest, skipping remote deploy")

@@ -54,10 +54,10 @@ func (ld *localDeployer) Deploy(ctx context.Context, deployOptions *Options) err
 		Variables:    deployOptions.Variables,
 		ManifestPath: deployOptions.Manifest.ManifestPath,
 		Deployable: deployable.Entity{
-			Commands:       deployOptions.Manifest.Deploy.Commands,
-			Divert:         deployOptions.Manifest.Deploy.Divert,
-			External:       deployOptions.Manifest.External,
-			DivertDisabled: deployOptions.NoDivert,
+			Commands: deployOptions.Manifest.Deploy.Commands,
+			Divert:   deployOptions.Manifest.Deploy.Divert,
+			External: deployOptions.Manifest.External,
+			NoDivert: deployOptions.NoDivert,
 		},
 	}
 

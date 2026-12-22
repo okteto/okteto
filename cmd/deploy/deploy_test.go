@@ -596,7 +596,7 @@ func TestDeployWithoutErrors(t *testing.T) {
 		GetDeployer:       fakeDeployer.Get,
 		Builder:           &fakeV2Builder{},
 		IoCtrl:            io.NewIOController(),
-		DivertDeployerGetter: func(_ *model.DivertDeploy, _, _ string, _ kubernetes.Interface, _ *io.Controller) (DivertDeployer, error) {
+		DivertDeployerGetter: func(_ *model.DivertDeploy, _, _ string, _ kubernetes.Interface) (DivertDeployer, error) {
 			return divert, nil
 		},
 	}
@@ -681,7 +681,7 @@ func TestDeployWithErrorGettingDivertDriver(t *testing.T) {
 		GetDeployer:       fakeDeployer.Get,
 		Builder:           &fakeV2Builder{},
 		IoCtrl:            io.NewIOController(),
-		DivertDeployerGetter: func(_ *model.DivertDeploy, _, _ string, _ kubernetes.Interface, _ *io.Controller) (DivertDeployer, error) {
+		DivertDeployerGetter: func(_ *model.DivertDeploy, _, _ string, _ kubernetes.Interface) (DivertDeployer, error) {
 			return divert, fmt.Errorf("error getting divert driver")
 		},
 	}
@@ -766,7 +766,7 @@ func TestDeployWithErrorDeployingDivertDriver(t *testing.T) {
 		GetDeployer:       fakeDeployer.Get,
 		Builder:           &fakeV2Builder{},
 		IoCtrl:            io.NewIOController(),
-		DivertDeployerGetter: func(_ *model.DivertDeploy, _, _ string, _ kubernetes.Interface, _ *io.Controller) (DivertDeployer, error) {
+		DivertDeployerGetter: func(_ *model.DivertDeploy, _, _ string, _ kubernetes.Interface) (DivertDeployer, error) {
 			return divert, nil
 		},
 	}
@@ -1366,7 +1366,7 @@ func newWorkflowIDTestCommand(t *testing.T) (*Command, *capturingDeployTracker, 
 		GetDeployer:       fakeDeployer.Get,
 		Builder:           &fakeV2Builder{},
 		IoCtrl:            io.NewIOController(),
-		DivertDeployerGetter: func(_ *model.DivertDeploy, _, _ string, _ kubernetes.Interface, _ *io.Controller) (DivertDeployer, error) {
+		DivertDeployerGetter: func(_ *model.DivertDeploy, _, _ string, _ kubernetes.Interface) (DivertDeployer, error) {
 			return divert, nil
 		},
 	}
@@ -2280,7 +2280,7 @@ func newInheritedDivertCommand(manifest *model.Manifest, fakeDeployer *fakeDeplo
 		GetDeployer:       fakeDeployer.Get,
 		Builder:           &fakeV2Builder{},
 		IoCtrl:            io.NewIOController(),
-		DivertDeployerGetter: func(_ *model.DivertDeploy, _, _ string, _ kubernetes.Interface, _ *io.Controller) (DivertDeployer, error) {
+		DivertDeployerGetter: func(_ *model.DivertDeploy, _, _ string, _ kubernetes.Interface) (DivertDeployer, error) {
 			*divertStages++
 			divert := &fakeDivert{}
 			divert.On("Deploy", mock.Anything).Return(nil)
@@ -2311,7 +2311,7 @@ func TestDeployWithInheritedDivertSkipsTheDivertStage(t *testing.T) {
 	fakeDeployer.AssertCalled(t, "Deploy", mock.Anything, opts)
 }
 
-// Without --no-divert in the command, a manifest with its own divert configuration deploys it, also when it is
+// Without --divert=false in the command, a manifest with its own divert configuration deploys it, also when it is
 // deployed by the commands of another deploy
 func TestDeployWithItsOwnDivertRunsTheDivertStageInsideAnotherDeploy(t *testing.T) {
 	setInheritedDivert(t, &model.DivertDeploy{
@@ -2508,20 +2508,21 @@ func TestSetDivert_InheritsByDefault(t *testing.T) {
 	require.True(t, opts.inheritedDivert)
 }
 
-// The okteto deploys run by the commands of a deploy with --divert=false don't inherit the divert of the deploy that runs
-// it either
-func TestSetDivert_NoDivertUnsetsTheInheritedDivert(t *testing.T) {
+// A deploy run by the commands of a deploy with --divert=false doesn't inherit the divert of the deploys above it either
+func TestSetDivert_DivertDisabledByTheDeployThatRunsThisOneDoesNotInherit(t *testing.T) {
 	setInheritedDivert(t, &model.DivertDeploy{
 		Driver:   constants.OktetoDivertGatewayAPIDriver,
 		Services: []model.DivertService{{Name: "api", Namespace: "staging"}},
 	})
-	opts := &Options{NoDivert: true, Manifest: &model.Manifest{Deploy: &model.DeployInfo{}}}
+	t.Setenv(constants.OktetoDivertEnvVar, "false")
+	opts := &Options{Manifest: &model.Manifest{Deploy: &model.DeployInfo{}}}
 
 	err := setDivert(opts)
 
 	require.NoError(t, err)
-	_, isSet := os.LookupEnv(constants.OktetoInheritedDivertEnvVar)
-	require.False(t, isSet)
+	require.Nil(t, opts.Manifest.Deploy.Divert)
+	require.True(t, opts.NoDivert)
+	require.False(t, opts.inheritedDivert)
 }
 
 // A deploy run by the commands of a deploy with --divert=false ignores its own divert configuration too

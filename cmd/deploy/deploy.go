@@ -201,10 +201,10 @@ type DivertDeployer interface {
 	Deploy(ctx context.Context) error
 }
 
-type getDivertDeployer func(divert *model.DivertDeploy, name, namespace string, c kubernetes.Interface, ioCtrl *io.Controller) (DivertDeployer, error)
+type getDivertDeployer func(divert *model.DivertDeploy, name, namespace string, c kubernetes.Interface) (DivertDeployer, error)
 
-func newDivertDeployer(d *model.DivertDeploy, name, namespace string, c kubernetes.Interface, ioCtrl *io.Controller) (DivertDeployer, error) {
-	return divert.New(d, name, namespace, c, ioCtrl)
+func newDivertDeployer(d *model.DivertDeploy, name, namespace string, c kubernetes.Interface) (DivertDeployer, error) {
+	return divert.New(d, name, namespace, c)
 }
 
 // Deploy deploys the okteto manifest
@@ -707,7 +707,7 @@ func (dc *Command) deploy(ctx context.Context, deployOptions *Options, cwd strin
 		stage := "Deploy Divert"
 		oktetoLog.SetStage(stage)
 		oktetoLog.Information("Running stage '%s'", stage)
-		driver, err := dc.DivertDeployerGetter(deployOptions.Manifest.Deploy.Divert, deployOptions.Name, deployOptions.Namespace, c, dc.IoCtrl)
+		driver, err := dc.DivertDeployerGetter(deployOptions.Manifest.Deploy.Divert, deployOptions.Name, deployOptions.Namespace, c)
 		if err != nil {
 			return err
 		}
@@ -884,11 +884,6 @@ func setDivert(deployOptions *Options) error {
 	}
 	if !deployOptions.NoDivert {
 		return inheritDivert(deployOptions)
-	}
-	// The commands get the env of this process: without it, the okteto deploys they run don't inherit the divert
-	// of the deploy that runs this one either
-	if err := os.Unsetenv(constants.OktetoInheritedDivertEnvVar); err != nil {
-		return fmt.Errorf("error unsetting '%s': %w", constants.OktetoInheritedDivertEnvVar, err)
 	}
 	if deployOptions.Manifest.Deploy != nil && deployOptions.Manifest.Deploy.Divert != nil {
 		oktetoLog.Infof("ignoring the divert section of the manifest")
@@ -1104,7 +1099,7 @@ func (dc *Command) deployStack(ctx context.Context, opts *Options) error {
 
 	divertDriver := divert.NewNoop()
 	if opts.Manifest.Deploy.Divert != nil {
-		divertDriver, err = divert.New(opts.Manifest.Deploy.Divert, opts.Manifest.Name, okteto.GetContext().Namespace, c, dc.IoCtrl)
+		divertDriver, err = divert.New(opts.Manifest.Deploy.Divert, opts.Manifest.Name, okteto.GetContext().Namespace, c)
 		if err != nil {
 			return err
 		}
