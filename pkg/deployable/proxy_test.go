@@ -23,7 +23,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/okteto/okteto/pkg/constants"
 	"github.com/okteto/okteto/pkg/divert"
+	"github.com/okteto/okteto/pkg/divert/gatewayapi"
 	"github.com/okteto/okteto/pkg/divert/istio"
 	"github.com/okteto/okteto/pkg/model"
 	"github.com/stretchr/testify/assert"
@@ -778,6 +780,128 @@ func TestProxyHandlerDivertsVirtualServiceRoutesWithNullHeaders(t *testing.T) {
 			sentRoutes, err := json.Marshal(sent.Object["spec"].(map[string]interface{})["http"])
 			require.NoError(t, err)
 			require.JSONEq(t, divertedRoutes, string(sentRoutes))
+		})
+	}
+}
+
+// The HTTPRoutes of the developer namespace get the divert header annotation, also when a client-side apply updates
+// them with a merge patch, which an HTTPRoute that existed before the manifest had a divert section only gets. The ones
+// of another namespace are sent as they are
+func TestProxyHandlerDivertsHTTPRoutesOfTheDeveloperNamespace(t *testing.T) {
+	httpRoute := func(namespace string) string {
+		return `{"apiVersion":"gateway.networking.k8s.io/v1","kind":"HTTPRoute","metadata":{"name":"web","namespace":"` + namespace + `"},"spec":{"hostnames":["web.example.com"]}}`
+	}
+	tests := []struct {
+		name        string
+		method      string
+		path        string
+		contentType string
+		body        string
+		expected    map[string]interface{}
+	}{
+		{
+			name:        "create",
+			method:      http.MethodPost,
+			path:        "/apis/gateway.networking.k8s.io/v1/namespaces/cindy/httproutes",
+			contentType: "application/json",
+			body:        httpRoute("cindy"),
+			expected:    map[string]interface{}{model.OktetoDivertHeaderAnnotation: "cindy", model.OktetoSampleAnnotation: "true"},
+		},
+		{
+			name:        "merge patch",
+			method:      http.MethodPatch,
+			path:        "/apis/gateway.networking.k8s.io/v1/namespaces/cindy/httproutes/web",
+			contentType: "application/merge-patch+json",
+			body:        `{"metadata":{"annotations":{"team":"web"}},"spec":{"hostnames":["web.example.com"]}}`,
+			expected:    map[string]interface{}{model.OktetoDivertHeaderAnnotation: "cindy", "team": "web"},
+		},
+		{
+			name:        "merge patch without annotations",
+			method:      http.MethodPatch,
+			path:        "/apis/gateway.networking.k8s.io/v1/namespaces/cindy/httproutes/web",
+			contentType: "application/merge-patch+json",
+			body:        `{"spec":{"hostnames":["web.example.com"]}}`,
+			expected:    map[string]interface{}{model.OktetoDivertHeaderAnnotation: "cindy"},
+		},
+		{
+			// null is how a merge patch removes an annotation
+			name:        "merge patch that removes an annotation",
+			method:      http.MethodPatch,
+			path:        "/apis/gateway.networking.k8s.io/v1/namespaces/cindy/httproutes/web",
+			contentType: "application/merge-patch+json",
+			body:        `{"metadata":{"annotations":{"old":null,"team":"web"}},"spec":{"hostnames":["web.example.com"]}}`,
+			expected:    map[string]interface{}{model.OktetoDivertHeaderAnnotation: "cindy", "old": nil, "team": "web"},
+		},
+		{
+			name:        "merge patch that removes the annotations",
+			method:      http.MethodPatch,
+			path:        "/apis/gateway.networking.k8s.io/v1/namespaces/cindy/httproutes/web",
+			contentType: "application/merge-patch+json",
+			body:        `{"metadata":{"annotations":null},"spec":{"hostnames":["web.example.com"]}}`,
+			expected:    map[string]interface{}{model.OktetoDivertHeaderAnnotation: "cindy"},
+		},
+		{
+			name:        "create in another namespace",
+			method:      http.MethodPost,
+			path:        "/apis/gateway.networking.k8s.io/v1/namespaces/staging/httproutes",
+			contentType: "application/json",
+			body:        httpRoute("staging"),
+			expected:    map[string]interface{}{model.OktetoSampleAnnotation: "true"},
+		},
+		{
+			name:        "merge patch in another namespace",
+			method:      http.MethodPatch,
+			path:        "/apis/gateway.networking.k8s.io/v1/namespaces/staging/httproutes/web",
+			contentType: "application/merge-patch+json",
+			body:        `{"metadata":{"annotations":{"team":"web"}},"spec":{"hostnames":["web.example.com"]}}`,
+			expected:    map[string]interface{}{"team": "web"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			driver := gatewayapi.New(&model.DivertDeploy{
+				Driver:   constants.OktetoDivertGatewayAPIDriver,
+				Services: []model.DivertService{{Name: "api", Namespace: "staging"}},
+			}, "test", "cindy", nil)
+			upstream, handler := newVirtualServiceUpstream(t, driver)
+			req := newVirtualServiceRequest(tt.method, tt.path, tt.contentType, tt.body)
+			rec := httptest.NewRecorder()
+
+			handler.ServeHTTP(rec, req)
+
+			require.Equal(t, http.StatusOK, rec.Code)
+			sent := &unstructured.Unstructured{}
+			require.NoError(t, yaml.Unmarshal([]byte(upstream.body), &sent.Object))
+			annotations, _, err := unstructured.NestedMap(sent.Object, "metadata", "annotations")
+			require.NoError(t, err)
+			require.Equal(t, tt.expected, annotations)
+			require.Equal(t, []interface{}{"web.example.com"}, sent.Object["spec"].(map[string]interface{})["hostnames"])
+			require.Equal(t, int64(len(upstream.body)), upstream.contentLength)
+		})
+	}
+}
+
+func TestIsHTTPRouteMergePatch(t *testing.T) {
+	tests := []struct {
+		name        string
+		method      string
+		path        string
+		contentType string
+		expected    bool
+	}{
+		{name: "merge patch", method: http.MethodPatch, path: "/apis/gateway.networking.k8s.io/v1/namespaces/cindy/httproutes/web", contentType: "application/merge-patch+json", expected: true},
+		{name: "server-side apply", method: http.MethodPatch, path: "/apis/gateway.networking.k8s.io/v1/namespaces/cindy/httproutes/web", contentType: "application/apply-patch+yaml", expected: false},
+		{name: "create", method: http.MethodPost, path: "/apis/gateway.networking.k8s.io/v1/namespaces/cindy/httproutes", contentType: "application/merge-patch+json", expected: false},
+		{name: "other resource of the group", method: http.MethodPatch, path: "/apis/gateway.networking.k8s.io/v1/namespaces/cindy/grpcroutes/web", contentType: "application/merge-patch+json", expected: false},
+		{name: "virtual service", method: http.MethodPatch, path: "/apis/networking.istio.io/v1/namespaces/cindy/virtualservices/web", contentType: "application/merge-patch+json", expected: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(tt.method, tt.path, nil)
+			req.Header.Set("Content-Type", tt.contentType)
+			require.Equal(t, tt.expected, isHTTPRouteMergePatch(req))
 		})
 	}
 }

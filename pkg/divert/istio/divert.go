@@ -23,6 +23,7 @@ import (
 	"github.com/okteto/okteto/pkg/model"
 	apiv1 "k8s.io/api/core/v1"
 	k8sErrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -106,17 +107,22 @@ func (d *Driver) Destroy(ctx context.Context) error {
 
 func (d *Driver) UpdatePod(pod apiv1.PodSpec) apiv1.PodSpec {
 	// Add or update environment variables for all containers
+	// The overlay environment is empty, as it always was: each virtual service that the istio driver diverts declares
+	// its own namespace, and its manifest has never accepted 'divert.namespace'
 	for i := range pod.InitContainers {
-		updateEnvVar(&pod.InitContainers[i].Env, constants.OktetoSharedEnvironmentEnvVar, d.divert.Namespace)
-		updateEnvVar(&pod.InitContainers[i].Env, constants.OktetoDivertedEnvironmentEnvVar, d.namespace)
+		updateEnvVar(&pod.InitContainers[i].Env, constants.OktetoSharedEnvironmentEnvVar, "")
+		updateEnvVar(&pod.InitContainers[i].Env, constants.OktetoOverlayEnvironmentEnvVar, d.namespace)
 	}
 
 	for i := range pod.Containers {
-		updateEnvVar(&pod.Containers[i].Env, constants.OktetoSharedEnvironmentEnvVar, d.divert.Namespace)
-		updateEnvVar(&pod.Containers[i].Env, constants.OktetoDivertedEnvironmentEnvVar, d.namespace)
+		updateEnvVar(&pod.Containers[i].Env, constants.OktetoSharedEnvironmentEnvVar, "")
+		updateEnvVar(&pod.Containers[i].Env, constants.OktetoOverlayEnvironmentEnvVar, d.namespace)
 	}
 	return pod
 }
+
+// UpdateHTTPRoute implements the interface divert.Driver. The istio driver doesn't change HTTPRoutes
+func (*Driver) UpdateHTTPRoute(_ string, _ metav1.Object) {}
 
 // UpdateVirtualServiceRoutes makes the HTTP routes of a virtual service add the divert header of the developer
 // namespace to their requests. The header is set on the routes as they were sent, so nothing has to be parsed and

@@ -47,6 +47,10 @@ func (*fakeDivertDriver) UpdateVirtualServiceRoutes(_, _ string, routes []interf
 	return len(routes) > 0, nil
 }
 
+func (*fakeDivertDriver) UpdateHTTPRoute(_ string, route metav1.Object) {
+	route.SetAnnotations(map[string]string{"diverted": "true"})
+}
+
 func (*fakeDivertDriver) Deploy(_ context.Context) error {
 	return nil
 }
@@ -356,6 +360,19 @@ func TestTranslatorModifyUnstructured(t *testing.T) {
 	assert.Equal(t, "true", annotations[model.OktetoSampleAnnotation])
 }
 
+func newUnstructured(apiVersion, kind string) *unstructured.Unstructured {
+	return &unstructured.Unstructured{
+		Object: map[string]interface{}{
+			"apiVersion": apiVersion,
+			"kind":       kind,
+			"metadata": map[string]interface{}{
+				"name":      "api",
+				"namespace": "default",
+			},
+		},
+	}
+}
+
 func newUnstructuredVirtualService() *unstructured.Unstructured {
 	return &unstructured.Unstructured{
 		Object: map[string]interface{}{
@@ -393,6 +410,57 @@ func newUnstructuredVirtualService() *unstructured.Unstructured {
 				},
 			},
 		},
+	}
+}
+
+func TestTranslatorModifyUnstructuredHTTPRoute(t *testing.T) {
+	tests := []struct {
+		name         string
+		obj          *unstructured.Unstructured
+		divertDriver divert.Driver
+		expected     map[string]string
+	}{
+		{
+			name:         "httproute with divert",
+			obj:          newUnstructured("gateway.networking.k8s.io/v1", "HTTPRoute"),
+			divertDriver: &fakeDivertDriver{},
+			expected:     map[string]string{"diverted": "true"},
+		},
+		{
+			name:         "httproute of an older version with divert",
+			obj:          newUnstructured("gateway.networking.k8s.io/v1beta1", "HTTPRoute"),
+			divertDriver: &fakeDivertDriver{},
+			expected:     map[string]string{"diverted": "true"},
+		},
+		{
+			name:     "httproute without divert",
+			obj:      newUnstructured("gateway.networking.k8s.io/v1", "HTTPRoute"),
+			expected: map[string]string{model.OktetoSampleAnnotation: "true"},
+		},
+		{
+			name:         "other kind of the gateway api with divert",
+			obj:          newUnstructured("gateway.networking.k8s.io/v1", "GRPCRoute"),
+			divertDriver: &fakeDivertDriver{},
+			expected:     map[string]string{model.OktetoSampleAnnotation: "true"},
+		},
+		{
+			name:         "httproute of another group with divert",
+			obj:          newUnstructured("example.com/v1", "HTTPRoute"),
+			divertDriver: &fakeDivertDriver{},
+			expected:     map[string]string{model.OktetoSampleAnnotation: "true"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			translator := newTranslator("test-deployer", tt.divertDriver)
+
+			err := translator.Modify(tt.obj, "cindy")
+
+			require.NoError(t, err)
+			require.Equal(t, tt.expected, tt.obj.GetAnnotations())
+			require.Equal(t, "test-deployer", tt.obj.GetLabels()[model.DeployedByLabel])
+		})
 	}
 }
 
@@ -440,7 +508,7 @@ func TestTranslatorModifyVirtualServiceWithTheIstioDriver(t *testing.T) {
 func TestTranslatorModifyVirtualServiceWithTheGatewayAPIDriver(t *testing.T) {
 	vs := newUnstructuredVirtualService()
 	expected := newUnstructuredVirtualService()
-	driver := gatewayapi.New(&model.DivertDeploy{}, "test", "cindy", nil, nil)
+	driver := gatewayapi.New(&model.DivertDeploy{}, "test", "cindy", nil)
 
 	translator := newTranslator("test-deployer", driver)
 	err := translator.Modify(vs, "cindy")
@@ -561,7 +629,7 @@ func TestTranslatorModifyVirtualServiceMergePatchLeftAsItIs(t *testing.T) {
 		},
 		{
 			name:   "gateway-api driver",
-			driver: gatewayapi.New(&model.DivertDeploy{}, "test", "cindy", nil, nil),
+			driver: gatewayapi.New(&model.DivertDeploy{}, "test", "cindy", nil),
 			patch:  `{"spec":{"http":[{"mirrors":[{"destination":{"host":"shadow"}}],"route":[{"destination":{"host":"echo"}}]}]}}`,
 		},
 		{
@@ -640,4 +708,18 @@ func TestTranslatorModifyVirtualServiceOfAnotherNamespace(t *testing.T) {
 	require.NoError(t, err)
 
 	assert.Equal(t, expected.Object["spec"], vs.Object["spec"])
+}
+
+// The patches that the proxy can't add the annotation to are sent as they are
+func TestModifyHTTPRouteMergePatchSendsOtherPatchesAsTheyAre(t *testing.T) {
+	for _, patch := range []string{`null`, `[]`, `{"spec":`} {
+		t.Run(patch, func(t *testing.T) {
+			translator := &Translator{divertDriver: &fakeDivertDriver{}}
+
+			result, err := translator.ModifyHTTPRouteMergePatch("web", "cindy", []byte(patch))
+
+			require.NoError(t, err)
+			require.Equal(t, patch, string(result))
+		})
+	}
 }

@@ -45,8 +45,9 @@ import (
 const (
 	headerUpgrade = "Upgrade"
 
-	// virtualServicePathSegments is the number of segments of the path of a virtual service in the Kubernetes API
-	virtualServicePathSegments = 7
+	// customResourcePathSegments is the number of segments of the path of a namespaced custom resource in the
+	// Kubernetes API: /apis/<group>/<version>/namespaces/<namespace>/<resource>/<name>
+	customResourcePathSegments = 7
 )
 
 type proxyConfig struct {
@@ -203,16 +204,27 @@ func shouldInterceptRequest(r *http.Request) bool {
 // isVirtualServiceMergePatch tells whether a request updates a virtual service with a JSON merge patch, which is how
 // a client-side apply updates a custom resource
 func isVirtualServiceMergePatch(r *http.Request) bool {
+	return isCustomResourceMergePatch(r, istioNetworkingGroup, "virtualservices")
+}
+
+// isHTTPRouteMergePatch tells whether a request updates an HTTPRoute with a JSON merge patch
+func isHTTPRouteMergePatch(r *http.Request) bool {
+	return isCustomResourceMergePatch(r, gatewayAPIGroup, "httproutes")
+}
+
+// isCustomResourceMergePatch tells whether a request updates a namespaced custom resource of the given group and
+// resource with a JSON merge patch
+func isCustomResourceMergePatch(r *http.Request, group, resource string) bool {
 	if r.Method != http.MethodPatch || r.Header.Get("Content-Type") != string(types.MergePatchType) {
 		return false
 	}
-	// /apis/networking.istio.io/<version>/namespaces/<namespace>/virtualservices/<name>
+	// /apis/<group>/<version>/namespaces/<namespace>/<resource>/<name>
 	segments := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
-	return len(segments) == virtualServicePathSegments &&
+	return len(segments) == customResourcePathSegments &&
 		segments[0] == "apis" &&
-		segments[1] == istioNetworkingGroup &&
+		segments[1] == group &&
 		segments[3] == "namespaces" &&
-		segments[5] == "virtualservices"
+		segments[5] == resource
 }
 
 // requestNamespace returns the namespace of a request to a namespaced resource, or an empty string for the others:
@@ -235,17 +247,18 @@ func requestNamespace(r *http.Request) string {
 	return segments[index+1]
 }
 
-// translateVirtualServiceMergePatch replaces the body of the merge patch of a virtual service with its translation
-func (ph *proxyHandler) translateVirtualServiceMergePatch(r *http.Request) error {
+// translateCustomResourceMergePatch replaces the body of the merge patch of a custom resource with its translation,
+// which the given function returns from the name and namespace of the custom resource and the patch
+func translateCustomResourceMergePatch(r *http.Request, translate func(name, namespace string, patch []byte) ([]byte, error)) error {
 	b, err := io.ReadAll(r.Body)
 	if err != nil {
 		return fmt.Errorf("could not read the request body: %w", err)
 	}
 	defer r.Body.Close()
 
-	// /apis/networking.istio.io/<version>/namespaces/<namespace>/virtualservices/<name>
+	// /apis/<group>/<version>/namespaces/<namespace>/<resource>/<name>
 	segments := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
-	patch, err := ph.translator.ModifyVirtualServiceMergePatch(segments[6], segments[4], b)
+	patch, err := translate(segments[6], segments[4], b)
 	if err != nil {
 		return err
 	}
@@ -349,8 +362,15 @@ func (ph *proxyHandler) getProxyHandler(token string, clusterConfig *rest.Config
 		}
 
 		r.Host = destinationURL.Host
-		if isVirtualServiceMergePatch(r) {
-			if err := ph.translateVirtualServiceMergePatch(r); err != nil {
+		var translateMergePatch func(name, namespace string, patch []byte) ([]byte, error)
+		switch {
+		case isVirtualServiceMergePatch(r):
+			translateMergePatch = ph.translator.ModifyVirtualServiceMergePatch
+		case isHTTPRouteMergePatch(r):
+			translateMergePatch = ph.translator.ModifyHTTPRouteMergePatch
+		}
+		if translateMergePatch != nil {
+			if err := translateCustomResourceMergePatch(r, translateMergePatch); err != nil {
 				oktetoLog.Info(err)
 				rw.WriteHeader(http.StatusInternalServerError)
 				return

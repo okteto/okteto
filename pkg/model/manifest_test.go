@@ -331,82 +331,167 @@ func Test_validateDivert(t *testing.T) {
 		divert      DivertDeploy
 	}{
 		{
-			name: "divert-ok-with-port",
+			name: "gateway-api-ok-with-services",
 			divert: DivertDeploy{
-				Driver:               constants.OktetoDivertGatewayAPIDriver,
-				Namespace:            "namespace",
-				DeprecatedService:    "service",
-				DeprecatedPort:       8080,
-				DeprecatedDeployment: "deployment",
+				Driver:   constants.OktetoDivertGatewayAPIDriver,
+				Services: []DivertService{{Name: "api", Namespace: "staging"}},
 			},
 			expectedErr: nil,
 		},
 		{
-			name: "divert-ok-without-service",
+			name: "gateway-api-ok-with-hosts",
 			divert: DivertDeploy{
-				Driver:               constants.OktetoDivertGatewayAPIDriver,
-				Namespace:            "namespace",
-				DeprecatedService:    "",
-				DeprecatedPort:       8080,
-				DeprecatedDeployment: "deployment",
+				Driver: constants.OktetoDivertGatewayAPIDriver,
+				Hosts:  []DivertHost{{HTTPRoute: "frontend", Namespace: "staging"}},
 			},
 			expectedErr: nil,
 		},
 		{
-			name: "divert-ok-without-deployment",
+			name: "gateway-api-ok-with-services-and-hosts",
 			divert: DivertDeploy{
-				Driver:               constants.OktetoDivertGatewayAPIDriver,
-				Namespace:            "namespace",
-				DeprecatedService:    "service",
-				DeprecatedPort:       8080,
-				DeprecatedDeployment: "",
+				Driver:   constants.OktetoDivertGatewayAPIDriver,
+				Services: []DivertService{{Name: "api", Namespace: "staging"}, {Name: "payments", Namespace: "billing"}},
+				Hosts:    []DivertHost{{HTTPRoute: "frontend", Namespace: "staging"}},
 			},
 			expectedErr: nil,
 		},
 		{
-			name: "divert-ok-without-port",
+			name: "gateway-api-ko-without-services-and-hosts",
 			divert: DivertDeploy{
-				Driver:               constants.OktetoDivertGatewayAPIDriver,
-				Namespace:            "namespace",
-				DeprecatedService:    "service",
-				DeprecatedDeployment: "deployment",
+				Driver: constants.OktetoDivertGatewayAPIDriver,
+			},
+			expectedErr: fmt.Errorf("the field 'deploy.divert.services' or the field 'deploy.divert.hosts' is mandatory"),
+		},
+		{
+			name: "gateway-api-ko-with-the-same-service-twice",
+			divert: DivertDeploy{
+				Driver:   constants.OktetoDivertGatewayAPIDriver,
+				Services: []DivertService{{Name: "api", Namespace: "staging"}, {Name: "web", Namespace: "staging"}, {Name: "api", Namespace: "staging"}},
+			},
+			expectedErr: fmt.Errorf("the service 'api' is declared more than once in 'deploy.divert.services': the services to divert must have different names, also when they are in different namespaces"),
+		},
+		{
+			name: "gateway-api-ko-with-the-same-service-name-in-two-namespaces",
+			divert: DivertDeploy{
+				Driver:   constants.OktetoDivertGatewayAPIDriver,
+				Services: []DivertService{{Name: "api", Namespace: "staging"}, {Name: "api", Namespace: "billing"}},
+			},
+			expectedErr: fmt.Errorf("the service 'api' is declared more than once in 'deploy.divert.services': the services to divert must have different names, also when they are in different namespaces"),
+		},
+		{
+			name: "gateway-api-ko-with-the-same-httproute-name-in-two-namespaces",
+			divert: DivertDeploy{
+				Driver: constants.OktetoDivertGatewayAPIDriver,
+				Hosts:  []DivertHost{{HTTPRoute: "web", Namespace: "staging"}, {HTTPRoute: "web", Namespace: "billing"}},
+			},
+			expectedErr: fmt.Errorf("the HTTPRoute 'web' is declared more than once in 'deploy.divert.hosts': the HTTPRoutes to divert must have different names, also when they are in different namespaces"),
+		},
+		{
+			name: "gateway-api-ok-with-a-service-and-an-httproute-with-the-same-name",
+			divert: DivertDeploy{
+				Driver:   constants.OktetoDivertGatewayAPIDriver,
+				Services: []DivertService{{Name: "web", Namespace: "staging"}},
+				Hosts:    []DivertHost{{HTTPRoute: "web", Namespace: "staging"}},
 			},
 			expectedErr: nil,
 		},
 		{
-			name: "divert-ko-without-namespace",
-			divert: DivertDeploy{
-				Driver:               constants.OktetoDivertGatewayAPIDriver,
-				Namespace:            "",
-				DeprecatedService:    "service",
-				DeprecatedPort:       8080,
-				DeprecatedDeployment: "deployment",
-			},
-			expectedErr: fmt.Errorf("the field 'deploy.divert.namespace' is mandatory"),
-		},
-		{
-			name: "divert-ko-gateway-api-with-virtual-services",
+			name: "gateway-api-ko-with-virtual-services",
 			divert: DivertDeploy{
 				Driver:          constants.OktetoDivertGatewayAPIDriver,
-				Namespace:       "namespace",
+				Services:        []DivertService{{Name: "api", Namespace: "staging"}},
 				VirtualServices: []DivertVirtualService{{Name: "vs", Namespace: "namespace"}},
 			},
 			expectedErr: fmt.Errorf("the field 'deploy.divert.virtualServices' is not supported with the gateway-api driver"),
 		},
 		{
-			name: "divert-ko-gateway-api-with-hosts",
+			name: "gateway-api-ko-service-without-name",
 			divert: DivertDeploy{
-				Driver:    constants.OktetoDivertGatewayAPIDriver,
-				Namespace: "namespace",
-				Hosts:     []DivertHost{{VirtualService: "vs", Namespace: "namespace"}},
+				Driver:   constants.OktetoDivertGatewayAPIDriver,
+				Services: []DivertService{{Name: "api", Namespace: "staging"}, {Namespace: "staging"}},
 			},
-			expectedErr: fmt.Errorf("the field 'deploy.divert.hosts' is not supported with the gateway-api driver"),
+			expectedErr: fmt.Errorf("the field 'deploy.divert.services[1].name' is mandatory"),
+		},
+		{
+			name: "gateway-api-ko-service-without-namespace",
+			divert: DivertDeploy{
+				Driver:   constants.OktetoDivertGatewayAPIDriver,
+				Services: []DivertService{{Name: "api"}},
+			},
+			expectedErr: fmt.Errorf("the field 'deploy.divert.services[0].namespace' is mandatory"),
+		},
+		{
+			name: "gateway-api-ko-host-with-virtual-service",
+			divert: DivertDeploy{
+				Driver: constants.OktetoDivertGatewayAPIDriver,
+				Hosts:  []DivertHost{{VirtualService: "vs", Namespace: "staging"}},
+			},
+			expectedErr: fmt.Errorf("the field 'deploy.divert.hosts[0].virtualService' is not supported with the gateway-api driver"),
+		},
+		{
+			name: "gateway-api-ko-host-without-httproute",
+			divert: DivertDeploy{
+				Driver: constants.OktetoDivertGatewayAPIDriver,
+				Hosts:  []DivertHost{{HTTPRoute: "frontend", Namespace: "staging"}, {Namespace: "staging"}},
+			},
+			expectedErr: fmt.Errorf("the field 'deploy.divert.hosts[1].httpRoute' is mandatory"),
+		},
+		{
+			name: "gateway-api-ko-host-without-namespace",
+			divert: DivertDeploy{
+				Driver: constants.OktetoDivertGatewayAPIDriver,
+				Hosts:  []DivertHost{{HTTPRoute: "frontend"}},
+			},
+			expectedErr: fmt.Errorf("the field 'deploy.divert.hosts[0].namespace' is mandatory"),
+		},
+		{
+			name: "istio-ok",
+			divert: DivertDeploy{
+				Driver:          constants.OktetoDivertIstioDriver,
+				VirtualServices: []DivertVirtualService{{Name: "vs", Namespace: "staging"}},
+				Hosts:           []DivertHost{{VirtualService: "vs", Namespace: "staging"}},
+			},
+			expectedErr: nil,
+		},
+		{
+			name: "istio-ko-with-services",
+			divert: DivertDeploy{
+				Driver:          constants.OktetoDivertIstioDriver,
+				Services:        []DivertService{{Name: "api", Namespace: "staging"}},
+				VirtualServices: []DivertVirtualService{{Name: "vs", Namespace: "staging"}},
+			},
+			expectedErr: fmt.Errorf("the field 'deploy.divert.services' is not supported with the istio driver"),
+		},
+		{
+			name: "istio-ko-without-virtual-services",
+			divert: DivertDeploy{
+				Driver: constants.OktetoDivertIstioDriver,
+			},
+			expectedErr: fmt.Errorf("the field 'deploy.divert.virtualServices' is mandatory"),
+		},
+		{
+			name: "istio-ko-host-with-httproute",
+			divert: DivertDeploy{
+				Driver:          constants.OktetoDivertIstioDriver,
+				VirtualServices: []DivertVirtualService{{Name: "vs", Namespace: "staging"}},
+				Hosts:           []DivertHost{{HTTPRoute: "frontend", Namespace: "staging"}},
+			},
+			expectedErr: fmt.Errorf("the field 'deploy.divert.hosts[0].httpRoute' is not supported with the istio driver"),
+		},
+		{
+			name: "istio-ko-host-without-virtual-service",
+			divert: DivertDeploy{
+				Driver:          constants.OktetoDivertIstioDriver,
+				VirtualServices: []DivertVirtualService{{Name: "vs", Namespace: "staging"}},
+				Hosts:           []DivertHost{{Namespace: "staging"}},
+			},
+			expectedErr: fmt.Errorf("the field 'deploy.divert.hosts[0].virtualService' is mandatory"),
 		},
 		{
 			name: "divert-ko-with-nginx-driver",
 			divert: DivertDeploy{
-				Driver:    "nginx",
-				Namespace: "namespace",
+				Driver:   "nginx",
+				Services: []DivertService{{Name: "api", Namespace: "staging"}},
 			},
 			expectedErr: fmt.Errorf("the divert driver 'nginx' isn't supported"),
 		},
@@ -1814,8 +1899,9 @@ func TestRead(t *testing.T) {
 			name: "success - divert driver set before validation",
 			manifest: []byte(`deploy:
   divert:
-    namespace: staging
-    service: service-b`),
+    services:
+      - name: service-b
+        namespace: staging`),
 			expected: &Manifest{
 				Name:          "",
 				Icon:          "",
@@ -1826,13 +1912,10 @@ func TestRead(t *testing.T) {
 					ComposeSection: nil,
 					Endpoints:      nil,
 					Divert: &DivertDeploy{
-						Driver:               "gateway-api",
-						Namespace:            "staging",
-						DeprecatedService:    "service-b",
-						DeprecatedDeployment: "",
-						VirtualServices:      nil,
-						Hosts:                nil,
-						DeprecatedPort:       0,
+						Driver:          "gateway-api",
+						Services:        []DivertService{{Name: "service-b", Namespace: "staging"}},
+						VirtualServices: nil,
+						Hosts:           nil,
 					},
 					Image:    "",
 					Commands: nil,
@@ -1849,8 +1932,9 @@ func TestRead(t *testing.T) {
 				Fs:           afero.NewOsFs(),
 				Manifest: []byte(`deploy:
   divert:
-    namespace: staging
-    service: service-b`),
+    services:
+      - name: service-b
+        namespace: staging`),
 			},
 			expectedErr: false,
 		},
@@ -2261,13 +2345,6 @@ func TestDivertDeployIsEmpty(t *testing.T) {
 			want: false,
 		},
 		{
-			name: "Non-empty Namespace",
-			d: &DivertDeploy{
-				Namespace: "default",
-			},
-			want: false,
-		},
-		{
 			name: "Non-empty VirtualServices",
 			d: &DivertDeploy{
 				VirtualServices: []DivertVirtualService{
@@ -2290,31 +2367,20 @@ func TestDivertDeployIsEmpty(t *testing.T) {
 			want: false,
 		},
 		{
-			name: "Non-empty DeprecatedService",
+			name: "Non-empty Services",
 			d: &DivertDeploy{
-				DeprecatedService: "old-service",
-			},
-			want: false,
-		},
-		{
-			name: "Non-empty DeprecatedDeployment",
-			d: &DivertDeploy{
-				DeprecatedDeployment: "old-deployment",
-			},
-			want: false,
-		},
-		{
-			name: "Non-zero DeprecatedPort",
-			d: &DivertDeploy{
-				DeprecatedPort: 8080,
+				Services: []DivertService{
+					{
+						Name: "api",
+					},
+				},
 			},
 			want: false,
 		},
 		{
 			name: "Multiple non-empty fields",
 			d: &DivertDeploy{
-				Driver:    "driver",
-				Namespace: "namespace",
+				Driver: "driver",
 				VirtualServices: []DivertVirtualService{
 					{
 						Name: "vs1",
@@ -2325,9 +2391,6 @@ func TestDivertDeployIsEmpty(t *testing.T) {
 						VirtualService: "vs1",
 					},
 				},
-				DeprecatedService:    "ds",
-				DeprecatedDeployment: "dd",
-				DeprecatedPort:       9090,
 			},
 			want: false,
 		},
@@ -2380,7 +2443,9 @@ func TestRead_TranslatesLegacyNginxDivertDriver(t *testing.T) {
 deploy:
   divert:
     driver: nginx
-    namespace: staging`)
+    services:
+      - name: api
+        namespace: staging`)
 
 	m, err := Read(manifest)
 
@@ -2393,7 +2458,9 @@ func TestRead_LegacyNginxDivertDriverUsesGatewayAPIValidation(t *testing.T) {
 deploy:
   divert:
     driver: nginx
-    namespace: staging
+    services:
+      - name: api
+        namespace: staging
     virtualServices:
       - name: vs
         namespace: staging`)
@@ -2401,4 +2468,140 @@ deploy:
 	_, err := Read(manifest)
 
 	require.EqualError(t, err, "the field 'deploy.divert.virtualServices' is not supported with the gateway-api driver")
+}
+
+func TestRead_GatewayAPIDivert(t *testing.T) {
+	t.Setenv("SHARED_NAMESPACE", "staging")
+	t.Setenv("DIVERTED_SERVICE", "api")
+	t.Setenv("DIVERTED_ROUTE", "frontend")
+	manifest := []byte(`
+deploy:
+  divert:
+    services:
+      - name: ${DIVERTED_SERVICE}
+        namespace: ${SHARED_NAMESPACE}
+      - name: payments
+        namespace: billing
+    hosts:
+      - httpRoute: ${DIVERTED_ROUTE}
+        namespace: ${SHARED_NAMESPACE}`)
+
+	m, err := Read(manifest)
+
+	require.NoError(t, err)
+	require.Equal(t, &DivertDeploy{
+		Driver: constants.OktetoDivertGatewayAPIDriver,
+		Services: []DivertService{
+			{Name: "api", Namespace: "staging"},
+			{Name: "payments", Namespace: "billing"},
+		},
+		Hosts: []DivertHost{
+			{HTTPRoute: "frontend", Namespace: "staging"},
+		},
+	}, m.Deploy.Divert)
+}
+
+func TestDivertDeploy_SharedNamespaces(t *testing.T) {
+	tests := []struct {
+		name     string
+		divert   DivertDeploy
+		expected []string
+	}{
+		{
+			name:     "empty",
+			divert:   DivertDeploy{},
+			expected: []string{},
+		},
+		{
+			name: "services first, then hosts, without duplicates",
+			divert: DivertDeploy{
+				Services: []DivertService{
+					{Name: "api", Namespace: "staging"},
+					{Name: "payments", Namespace: "billing"},
+					{Name: "catalog", Namespace: "staging"},
+				},
+				Hosts: []DivertHost{
+					{HTTPRoute: "frontend", Namespace: "web"},
+					{HTTPRoute: "api", Namespace: "billing"},
+				},
+			},
+			expected: []string{"staging", "billing", "web"},
+		},
+		{
+			name: "only hosts",
+			divert: DivertDeploy{
+				Hosts: []DivertHost{{HTTPRoute: "frontend", Namespace: "staging"}},
+			},
+			expected: []string{"staging"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.expected, tt.divert.SharedNamespaces())
+		})
+	}
+}
+
+func TestDivertDeploy_IsDivertedFrom(t *testing.T) {
+	tests := []struct {
+		name     string
+		divert   DivertDeploy
+		expected bool
+	}{
+		{
+			name: "services of another namespace",
+			divert: DivertDeploy{
+				Driver:   constants.OktetoDivertGatewayAPIDriver,
+				Services: []DivertService{{Name: "api", Namespace: "staging"}},
+			},
+			expected: true,
+		},
+		{
+			name: "hosts of another namespace",
+			divert: DivertDeploy{
+				Driver: constants.OktetoDivertGatewayAPIDriver,
+				Hosts:  []DivertHost{{HTTPRoute: "frontend", Namespace: "staging"}},
+			},
+			expected: true,
+		},
+		{
+			name: "everything in the namespace",
+			divert: DivertDeploy{
+				Driver:   constants.OktetoDivertGatewayAPIDriver,
+				Services: []DivertService{{Name: "api", Namespace: "cindy"}},
+				Hosts:    []DivertHost{{HTTPRoute: "frontend", Namespace: "cindy"}},
+			},
+			expected: false,
+		},
+		{
+			name: "some in the namespace and some in another one",
+			divert: DivertDeploy{
+				Driver:   constants.OktetoDivertGatewayAPIDriver,
+				Services: []DivertService{{Name: "api", Namespace: "cindy"}},
+				Hosts:    []DivertHost{{HTTPRoute: "frontend", Namespace: "staging"}},
+			},
+			expected: true,
+		},
+		{
+			name: "istio",
+			divert: DivertDeploy{
+				Driver:          constants.OktetoDivertIstioDriver,
+				VirtualServices: []DivertVirtualService{{Name: "vs", Namespace: "cindy"}},
+				Hosts:           []DivertHost{{VirtualService: "vs", Namespace: "cindy"}},
+			},
+			expected: true,
+		},
+		{
+			name:     "nothing to divert",
+			divert:   DivertDeploy{Driver: constants.OktetoDivertGatewayAPIDriver},
+			expected: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.expected, tt.divert.IsDivertedFrom("cindy"))
+		})
+	}
 }

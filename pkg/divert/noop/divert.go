@@ -17,6 +17,7 @@ import (
 	"context"
 
 	apiv1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 // Driver struct for noop divert driver. It is an empty implementation for flows
@@ -40,3 +41,5 @@ func (*Driver) UpdatePod(pod apiv1.PodSpec) apiv1.PodSpec {
 func (*Driver) UpdateVirtualServiceRoutes(_, _ string, _ []interface{}) (bool, error) {
 	return false, nil
 }
+
+func (*Driver) UpdateHTTPRoute(_ string, _ metav1.Object) {}

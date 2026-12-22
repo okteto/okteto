@@ -51,6 +51,14 @@ const (
 	// OktetoWithinDeployCommandContextEnvVar defines if an okteto command is executed by deploy command
 	OktetoWithinDeployCommandContextEnvVar = "OKTETO_WITHIN_DEPLOY_COMMAND_CONTEXT"
 
+	// OktetoInheritedDivertEnvVar holds the divert configuration of a deploy, for the okteto deploys it runs in its
+	// commands
+	OktetoInheritedDivertEnvVar = "OKTETO_INHERITED_DIVERT"
+
+	// OktetoDivertEnvVar is "false" on the commands and the dependencies of a deploy run with --divert=false, so the
+	// okteto deploys among them ignore their divert configuration too
+	OktetoDivertEnvVar = "OKTETO_DIVERT"
+
 	// OktetoOriginEnvVar holds the origin of the action (cli, web, github-action, okteto-deploy...),
 	// injected by the backend as a.Spec.Source and reported as trigger_source in analytics events.
 	OktetoOriginEnvVar = "OKTETO_ORIGIN"
@@ -187,11 +195,12 @@ const (
 	// internal routes through. It's empty when the installation doesn't publish a valid one
 	OktetoInternalAPIIPEnvVar = "OKTETO_INTERNAL_API_IP"
 
-	// OktetoSharedEnvironmentEnvVar Env variable containing the namespace of the shared environment in divert
+	// OktetoSharedEnvironmentEnvVar Env variable containing the namespaces that divert diverts from, separated by
+	// commas
 	OktetoSharedEnvironmentEnvVar = "OKTETO_SHARED_ENVIRONMENT"
 
-	// OktetoDivertedEnvironmentEnvVar Env variable containing the namespace of the diverted environment in divert
-	OktetoDivertedEnvironmentEnvVar = "OKTETO_DIVERTED_ENVIRONMENT"
+	// OktetoOverlayEnvironmentEnvVar Env variable containing the namespace of the developer in divert
+	OktetoOverlayEnvironmentEnvVar = "OKTETO_OVERLAY_ENVIRONMENT"
 
 	// OktetoForceRedeployDependencies defines whether a deploy operation should redeploy dependencies
 	OktetoForceRedeployDependencies = "OKTETO_FORCE_DEPLOY_DEPENDENCIES_FLAG"

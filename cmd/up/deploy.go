@@ -89,8 +89,8 @@ func NewDevEnvDeployerManager(up *upContext, ioCtrl *io.Controller, k8sLogger *i
 				AnalyticsTracker:  up.analyticsTracker,
 				RemoteConnector:   up.builder.GetConnector(),
 				IoCtrl:            ioCtrl,
-				DivertDeployerGetter: func(d *model.DivertDeploy, name, namespace string, c kubernetes.Interface, ioCtrl *io.Controller) (deploy.DivertDeployer, error) {
-					return divert.New(d, name, namespace, c, ioCtrl)
+				DivertDeployerGetter: func(d *model.DivertDeploy, name, namespace string, c kubernetes.Interface) (deploy.DivertDeployer, error) {
+					return divert.New(d, name, namespace, c)
 				},
 			}
 			return c, nil
