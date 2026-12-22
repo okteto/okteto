@@ -55,8 +55,8 @@ const (
 	// commands
 	OktetoInheritedDivertEnvVar = "OKTETO_INHERITED_DIVERT"
 
-	// OktetoDivertEnvVar is "false" on the commands of a deploy run with --divert=false, so the okteto deploys among
-	// them ignore their divert configuration too
+	// OktetoDivertEnvVar is "false" on the commands and the dependencies of a deploy run with --divert=false, so the
+	// okteto deploys among them ignore their divert configuration too
 	OktetoDivertEnvVar = "OKTETO_DIVERT"
 
 	// OktetoOriginEnvVar holds the origin of the action (cli, web, github-action, okteto-deploy...),
