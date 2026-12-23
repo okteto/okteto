@@ -118,14 +118,17 @@ func (c *Command) UseContext(ctx context.Context, ctxOptions *Options) error {
 	if okCtx, ok := ctxStore.Contexts[ctxOptions.Context]; !ok {
 		ctxStore.Contexts[ctxOptions.Context] = &okteto.Context{Name: ctxOptions.Context}
 		created = true
+	} else if !ctxOptions.IsOkteto {
+		if ctxOptions.Namespace == "" {
+			ctxOptions.Namespace = okCtx.Namespace
+		}
 	} else if ctxOptions.Token == "" {
 		// this is to avoid login with the browser again if we already have a valid token
 		ctxOptions.Token = okCtx.Token
 		ctxOptions.InferredToken = true
 		if ctxOptions.Namespace == "" {
-			ctxOptions.Namespace = ctxStore.Contexts[ctxOptions.Context].Namespace
+			ctxOptions.Namespace = okCtx.Namespace
 		}
-
 	}
 
 	ctxStore.CurrentContext = ctxOptions.Context
