@@ -130,6 +130,7 @@ type Service struct {
 	EndpointMode EndpointMode `yaml:"endpoint_mode,omitempty"` // For compose services.deploy.endpoint_mode
 
 	optionalEnvFiles map[string]bool
+	replicasSet      bool
 }
 
 // minIdentityTokenExpirationSeconds is the minimum expiration (in seconds) the kubelet accepts for a projected service account token
@@ -762,8 +763,9 @@ func (stack *Stack) mergeServices(otherStack *Stack) *Stack {
 		if svc.Workdir != "" {
 			resultSvc.Workdir = svc.Workdir
 		}
-		if svc.Replicas != 1 {
+		if svc.replicasSet || svc.Replicas != DefaultReplicasNumber {
 			resultSvc.Replicas = svc.Replicas
+			resultSvc.replicasSet = resultSvc.replicasSet || svc.replicasSet
 		}
 		if svc.StopGracePeriod != 0 {
 			resultSvc.StopGracePeriod = svc.StopGracePeriod

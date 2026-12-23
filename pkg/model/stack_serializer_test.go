@@ -158,69 +158,87 @@ func Test_ShellHealthcheckInStack(t *testing.T) {
 
 func Test_DeployReplicasUnmarshalling(t *testing.T) {
 	tests := []struct {
-		deployRaw *DeployInfoRaw
-		scale     *int32
-		replicas  *int32
-		name      string
-		expected  int32
+		deployRaw   *DeployInfoRaw
+		scale       *int32
+		replicas    *int32
+		name        string
+		expected    int32
+		expectedSet bool
 	}{
 		{
-			name:      "empty with other deploy values",
-			deployRaw: &DeployInfoRaw{},
-			scale:     nil,
-			replicas:  nil,
-			expected:  1,
+			name:        "empty with other deploy values",
+			deployRaw:   &DeployInfoRaw{},
+			scale:       nil,
+			replicas:    nil,
+			expected:    1,
+			expectedSet: false,
 		},
 		{
-			name:      "empty",
-			deployRaw: nil,
-			scale:     nil,
-			replicas:  nil,
-			expected:  1,
+			name:        "empty",
+			deployRaw:   nil,
+			scale:       nil,
+			replicas:    nil,
+			expected:    1,
+			expectedSet: false,
 		},
 		{
-			name:      "deploy-replicas-set",
-			deployRaw: &DeployInfoRaw{Replicas: ptr.To(int32(4))},
-			scale:     nil,
-			replicas:  nil,
-			expected:  4,
+			name:        "deploy-replicas-set",
+			deployRaw:   &DeployInfoRaw{Replicas: ptr.To(int32(4))},
+			scale:       nil,
+			replicas:    nil,
+			expected:    4,
+			expectedSet: true,
 		},
 		{
-			name:      "scale",
-			deployRaw: &DeployInfoRaw{},
-			scale:     ptr.To(int32(3)),
-			replicas:  nil,
-			expected:  3,
+			name:        "deploy-replicas-explicit-one",
+			deployRaw:   &DeployInfoRaw{Replicas: ptr.To(int32(1))},
+			scale:       nil,
+			replicas:    nil,
+			expected:    1,
+			expectedSet: true,
 		},
 		{
-			name:      "replicas",
-			deployRaw: &DeployInfoRaw{},
-			scale:     nil,
-			replicas:  ptr.To(int32(2)),
-			expected:  2,
+			name:        "scale",
+			deployRaw:   &DeployInfoRaw{},
+			scale:       ptr.To(int32(3)),
+			replicas:    nil,
+			expected:    3,
+			expectedSet: true,
 		},
 		{
-			name:      "replicas priority",
-			deployRaw: &DeployInfoRaw{Replicas: ptr.To(int32(1))},
-			scale:     ptr.To(int32(2)),
-			replicas:  ptr.To(int32(3)),
-			expected:  3,
+			name:        "replicas",
+			deployRaw:   &DeployInfoRaw{},
+			scale:       nil,
+			replicas:    ptr.To(int32(2)),
+			expected:    2,
+			expectedSet: true,
 		},
 		{
-			name:      "deploy priority",
-			deployRaw: &DeployInfoRaw{Replicas: ptr.To(int32(1))},
-			scale:     ptr.To(int32(2)),
-			replicas:  nil,
-			expected:  1,
+			name:        "replicas priority",
+			deployRaw:   &DeployInfoRaw{Replicas: ptr.To(int32(1))},
+			scale:       ptr.To(int32(2)),
+			replicas:    ptr.To(int32(3)),
+			expected:    3,
+			expectedSet: true,
+		},
+		{
+			name:        "deploy priority",
+			deployRaw:   &DeployInfoRaw{Replicas: ptr.To(int32(1))},
+			scale:       ptr.To(int32(2)),
+			replicas:    nil,
+			expected:    1,
+			expectedSet: true,
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			replicas := unmarshalDeployReplicas(tt.deployRaw, tt.scale, tt.replicas)
+			replicas, explicit := unmarshalDeployReplicas(tt.deployRaw, tt.scale, tt.replicas)
 			if replicas != tt.expected {
 				t.Fatalf("expected %d replicas but got %d", tt.expected, replicas)
 			}
-
+			if explicit != tt.expectedSet {
+				t.Fatalf("expected explicit=%v but got %v", tt.expectedSet, explicit)
+			}
 		})
 	}
 }
