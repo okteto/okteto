@@ -114,7 +114,8 @@ func (d *Driver) translateDivertHost(vs *unstructured.Unstructured) (*unstructur
 }
 
 // injectDivertHeaderIntoRoute makes an HTTP route add the divert header of the developer namespace to its requests.
-// A null "headers", "headers.request" or "headers.request.add" is the same as a missing one, and gets the header too
+// A null "headers", "headers.request" or "headers.request.add" is the same as a missing one, and gets the header too.
+// If the route already adds a baggage header, its other members are kept
 func (d *Driver) injectDivertHeaderIntoRoute(route map[string]interface{}) error {
 	fields := route
 	for _, field := range []string{"headers", "request", "add"} {
@@ -131,32 +132,57 @@ func (d *Driver) injectDivertHeaderIntoRoute(route map[string]interface{}) error
 		}
 		fields = next
 	}
-	fields[constants.OktetoDivertBaggageHeader] = fmt.Sprintf("%s=%s", constants.OktetoDivertHeaderName, d.namespace)
+	baggage, _ := fields[constants.OktetoDivertBaggageHeader].(string)
+	fields[constants.OktetoDivertBaggageHeader] = d.addDivertToBaggage(baggage)
 	return nil
 }
 
-// qualifyDestinations adds the given namespace to the destinations of an HTTP route that are the name of a service,
-// which is relative to the namespace of its virtual service
-func qualifyDestinations(route map[string]interface{}, namespace string) error {
-	destinations, ok := route["route"].([]interface{})
-	if !ok {
-		return nil
+// addDivertToBaggage returns the given value of a baggage header, which is a list of members separated by commas, with
+// the divert member of the developer namespace. It replaces any other divert member
+func (d *Driver) addDivertToBaggage(baggage string) string {
+	members := []string{}
+	for _, member := range strings.Split(baggage, ",") {
+		key, _, _ := strings.Cut(member, "=")
+		key = strings.TrimSpace(key)
+		if key == "" || key == constants.OktetoDivertHeaderName {
+			continue
+		}
+		members = append(members, strings.TrimSpace(member))
 	}
-	for i := range destinations {
-		destination, ok := destinations[i].(map[string]interface{})
+	members = append(members, fmt.Sprintf("%s=%s", constants.OktetoDivertHeaderName, d.namespace))
+	return strings.Join(members, ",")
+}
+
+// qualifyDestinations adds the given namespace to the destinations of an HTTP route that are the name of a service,
+// which is relative to the namespace of its virtual service. It includes the services that the route mirrors to
+func qualifyDestinations(route map[string]interface{}, namespace string) error {
+	for _, field := range []string{"route", "mirrors"} {
+		destinations, ok := route[field].([]interface{})
 		if !ok {
 			continue
 		}
-		host, found, err := unstructured.NestedString(destination, "destination", "host")
-		if err != nil {
-			return err
-		}
-		if !found || strings.Contains(host, ".") {
-			continue
-		}
-		if err := unstructured.SetNestedField(destination, fmt.Sprintf("%s.%s.svc.cluster.local", host, namespace), "destination", "host"); err != nil {
-			return err
+		for i := range destinations {
+			destination, ok := destinations[i].(map[string]interface{})
+			if !ok {
+				continue
+			}
+			if err := qualifyHost(destination, namespace, "destination", "host"); err != nil {
+				return err
+			}
 		}
 	}
-	return nil
+	// "mirror" is the older field for a single mirror, and it is a destination itself
+	return qualifyHost(route, namespace, "mirror", "host")
+}
+
+// qualifyHost adds the given namespace to the host in the given field of an object, if it is the name of a service
+func qualifyHost(obj map[string]interface{}, namespace string, fields ...string) error {
+	host, found, err := unstructured.NestedString(obj, fields...)
+	if err != nil {
+		return err
+	}
+	if !found || strings.Contains(host, ".") {
+		return nil
+	}
+	return unstructured.SetNestedField(obj, fmt.Sprintf("%s.%s.svc.cluster.local", host, namespace), fields...)
 }

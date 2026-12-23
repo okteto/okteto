@@ -103,8 +103,12 @@ func newTestDivertedHost(destination string) *unstructured.Unstructured {
 	spec := result.Object["spec"].(map[string]interface{})
 	delete(spec, "tls")
 	spec["hosts"] = []interface{}{"service-a-cindy.demo.okteto.dev", "service-a.cindy.svc.cluster.local"}
-	spec["http"].([]interface{})[0].(map[string]interface{})["headers"] = map[string]interface{}{
+	route := spec["http"].([]interface{})[0].(map[string]interface{})
+	route["headers"] = map[string]interface{}{
 		"request": map[string]interface{}{"add": map[string]interface{}{"baggage": "okteto-divert=cindy"}},
+	}
+	route["mirrors"] = []interface{}{
+		map[string]interface{}{"destination": map[string]interface{}{"host": "shadow.staging.svc.cluster.local"}},
 	}
 	return result
 }
@@ -213,7 +217,7 @@ func Test_translateDivertHost_KeepsTheHeadersOfTheRoute(t *testing.T) {
 	vs := newTestVirtualService("staging", "service-a")
 	route := vs.Object["spec"].(map[string]interface{})["http"].([]interface{})[0].(map[string]interface{})
 	route["headers"] = map[string]interface{}{
-		"request":  map[string]interface{}{"add": map[string]interface{}{"x-team": "api"}},
+		"request":  map[string]interface{}{"add": map[string]interface{}{"x-team": "api", "baggage": "team=api"}},
 		"response": map[string]interface{}{"remove": []interface{}{"x-internal"}},
 	}
 
@@ -223,9 +227,83 @@ func Test_translateDivertHost_KeepsTheHeadersOfTheRoute(t *testing.T) {
 	routes, _, err := unstructured.NestedSlice(result.Object, "spec", "http")
 	require.NoError(t, err)
 	require.Equal(t, map[string]interface{}{
-		"request":  map[string]interface{}{"add": map[string]interface{}{"x-team": "api", "baggage": "okteto-divert=cindy"}},
+		"request":  map[string]interface{}{"add": map[string]interface{}{"x-team": "api", "baggage": "team=api,okteto-divert=cindy"}},
 		"response": map[string]interface{}{"remove": []interface{}{"x-internal"}},
 	}, routes[0].(map[string]interface{})["headers"])
+}
+
+func Test_qualifyDestinations(t *testing.T) {
+	destination := func(host string) map[string]interface{} {
+		return map[string]interface{}{"destination": map[string]interface{}{"host": host}}
+	}
+	tests := []struct {
+		name     string
+		route    map[string]interface{}
+		expected map[string]interface{}
+	}{
+		{
+			name:     "routes",
+			route:    map[string]interface{}{"route": []interface{}{destination("api"), destination("api.other.svc.cluster.local")}},
+			expected: map[string]interface{}{"route": []interface{}{destination("api.staging.svc.cluster.local"), destination("api.other.svc.cluster.local")}},
+		},
+		{
+			name:     "mirrors",
+			route:    map[string]interface{}{"mirrors": []interface{}{destination("shadow"), destination("shadow.other.svc.cluster.local")}},
+			expected: map[string]interface{}{"mirrors": []interface{}{destination("shadow.staging.svc.cluster.local"), destination("shadow.other.svc.cluster.local")}},
+		},
+		{
+			name:     "single mirror",
+			route:    map[string]interface{}{"mirror": map[string]interface{}{"host": "shadow", "subset": "v2"}},
+			expected: map[string]interface{}{"mirror": map[string]interface{}{"host": "shadow.staging.svc.cluster.local", "subset": "v2"}},
+		},
+		{
+			name:     "single mirror to another namespace",
+			route:    map[string]interface{}{"mirror": map[string]interface{}{"host": "shadow.other.svc.cluster.local"}},
+			expected: map[string]interface{}{"mirror": map[string]interface{}{"host": "shadow.other.svc.cluster.local"}},
+		},
+		{
+			name:     "null mirrors",
+			route:    map[string]interface{}{"mirror": nil, "mirrors": nil},
+			expected: map[string]interface{}{"mirror": nil, "mirrors": nil},
+		},
+		{
+			name:     "no destinations",
+			route:    map[string]interface{}{"redirect": map[string]interface{}{"uri": "/new"}},
+			expected: map[string]interface{}{"redirect": map[string]interface{}{"uri": "/new"}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := qualifyDestinations(tt.route, "staging")
+
+			require.NoError(t, err)
+			require.Equal(t, tt.expected, tt.route)
+		})
+	}
+}
+
+func Test_addDivertToBaggage(t *testing.T) {
+	tests := []struct {
+		name     string
+		baggage  string
+		expected string
+	}{
+		{name: "empty", baggage: "", expected: "okteto-divert=cindy"},
+		{name: "other member", baggage: "team=api", expected: "team=api,okteto-divert=cindy"},
+		{name: "members with spaces and properties", baggage: "team=api;ttl=1 , region=eu", expected: "team=api;ttl=1,region=eu,okteto-divert=cindy"},
+		{name: "already diverted", baggage: "team=api,okteto-divert=cindy", expected: "team=api,okteto-divert=cindy"},
+		{name: "diverted to another namespace", baggage: "okteto-divert = dave,team=api", expected: "team=api,okteto-divert=cindy"},
+		{name: "similar key", baggage: "x-okteto-divert=dave", expected: "x-okteto-divert=dave,okteto-divert=cindy"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			d, _ := newTestDriver(model.DivertDeploy{})
+
+			require.Equal(t, tt.expected, d.addDivertToBaggage(tt.baggage))
+		})
+	}
 }
 
 func Test_translateDivertHost_InvalidRoutes(t *testing.T) {
