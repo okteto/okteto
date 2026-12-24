@@ -462,26 +462,54 @@ func TestProxyHandlerKeepsVirtualServiceMergePatchWithoutDivert(t *testing.T) {
 	require.Equal(t, int64(len(patch)), upstream.contentLength)
 }
 
-// Helm 3 creates a virtual service with a POST, and Helm 4 with a server-side apply: both get the divert header
-func TestProxyHandlerDivertsCreatedVirtualService(t *testing.T) {
-	virtualService := `{"apiVersion":"networking.istio.io/v1","kind":"VirtualService","metadata":{"name":"api","namespace":"cindy"},"spec":{"hosts":["api"],"http":` + virtualServiceTestRoutes + `}}`
+// Helm 3 creates a virtual service with a POST, Helm 4 with a server-side apply, and "kubectl replace" updates it with a
+// PUT: all of them get the divert header, also if only the path of the request has the namespace
+func TestProxyHandlerDivertsVirtualService(t *testing.T) {
+	const (
+		metadata                 = `{"name":"api","namespace":"cindy"}`
+		metadataWithoutNamespace = `{"name":"api"}`
+	)
 	tests := []struct {
 		name        string
 		method      string
 		path        string
 		contentType string
+		metadata    string
 	}{
 		{
 			name:        "create",
 			method:      http.MethodPost,
 			path:        virtualServicesTestPath,
 			contentType: "application/json",
+			metadata:    metadata,
+		},
+		{
+			name:        "create without namespace in the object",
+			method:      http.MethodPost,
+			path:        virtualServicesTestPath,
+			contentType: "application/json",
+			metadata:    metadataWithoutNamespace,
+		},
+		{
+			name:        "update",
+			method:      http.MethodPut,
+			path:        virtualServicesTestPath + "/api",
+			contentType: "application/json",
+			metadata:    metadata,
 		},
 		{
 			name:        "server-side apply",
 			method:      http.MethodPatch,
 			path:        virtualServicesTestPath + "/api",
 			contentType: "application/apply-patch+yaml",
+			metadata:    metadata,
+		},
+		{
+			name:        "server-side apply without namespace in the object",
+			method:      http.MethodPatch,
+			path:        virtualServicesTestPath + "/api",
+			contentType: "application/apply-patch+yaml",
+			metadata:    metadataWithoutNamespace,
 		},
 	}
 
@@ -489,6 +517,7 @@ func TestProxyHandlerDivertsCreatedVirtualService(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			driver := istio.New(&model.DivertDeploy{}, "test", "cindy", nil, nil)
 			upstream, handler := newVirtualServiceUpstream(t, driver)
+			virtualService := `{"apiVersion":"networking.istio.io/v1","kind":"VirtualService","metadata":` + tt.metadata + `,"spec":{"hosts":["api"],"http":` + virtualServiceTestRoutes + `}}`
 			req := newVirtualServiceRequest(tt.method, tt.path, tt.contentType, virtualService)
 			rec := httptest.NewRecorder()
 
