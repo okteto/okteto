@@ -88,12 +88,12 @@ func (o *Options) InitFromEnvVars() {
 	}
 
 	envToken := os.Getenv(model.OktetoTokenEnvVar)
-	if o.Token != "" || envToken != "" {
+	if o.Token != "" || (envToken != "" && (o.Context == "" || !isValidCluster(o.Context))) {
 		o.IsOkteto = true
 	}
 
 	if o.Token == "" && envToken != "" {
-		if !okteto.HasBeenLogged(o.Context) || okteto.GetContext().Token != envToken {
+		if o.IsOkteto && (!okteto.HasBeenLogged(o.Context) || okteto.GetContext().Token != envToken) {
 			usedEnvVars = append(usedEnvVars, model.OktetoTokenEnvVar)
 		}
 		o.Token = envToken

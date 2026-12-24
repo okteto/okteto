@@ -14,11 +14,15 @@
 package context
 
 import (
+	"os"
 	"reflect"
 	"testing"
 
+	"github.com/okteto/okteto/internal/test"
+	"github.com/okteto/okteto/pkg/constants"
 	"github.com/okteto/okteto/pkg/okteto"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func Test_initFromContext(t *testing.T) {
@@ -321,6 +325,87 @@ func Test_initFromEnvVars(t *testing.T) {
 			}
 			tt.in.InitFromEnvVars()
 			assert.Equal(t, tt.in, tt.want)
+		})
+	}
+}
+
+func Test_initFromEnvVarsWithKubeconfigCluster(t *testing.T) {
+	t.Setenv(constants.KubeConfigEnvVar, "")
+	file, err := test.CreateKubeconfig(test.KubeconfigFields{
+		Name:           []string{"vanilla-k8s-cluster"},
+		Namespace:      []string{"default"},
+		CurrentContext: "vanilla-k8s-cluster",
+	})
+	require.NoError(t, err)
+	defer os.Remove(file)
+
+	tests := []struct {
+		name string
+		in   *Options
+		env  map[string]string
+		want *Options
+	}{
+		{
+			name: "vanilla-k8s-context-in-options-with-token-envar",
+			in: &Options{
+				Context: "vanilla-k8s-cluster",
+			},
+			env: map[string]string{
+				"OKTETO_URL":       "",
+				"OKTETO_CONTEXT":   "",
+				"OKTETO_TOKEN":     "some-token",
+				"OKTETO_NAMESPACE": "",
+			},
+			want: &Options{
+				Context:       "vanilla-k8s-cluster",
+				Token:         "some-token",
+				IsOkteto:      false,
+				InferredToken: true,
+			},
+		},
+		{
+			name: "vanilla-k8s-context-in-envar-with-token-envar",
+			in:   &Options{},
+			env: map[string]string{
+				"OKTETO_URL":       "",
+				"OKTETO_CONTEXT":   "vanilla-k8s-cluster",
+				"OKTETO_TOKEN":     "some-token",
+				"OKTETO_NAMESPACE": "",
+			},
+			want: &Options{
+				Context:       "vanilla-k8s-cluster",
+				Token:         "some-token",
+				IsOkteto:      false,
+				InferredToken: true,
+			},
+		},
+		{
+			name: "non-k8s-context-in-options-with-token-envar",
+			in: &Options{
+				Context: "https://okteto.example.com",
+			},
+			env: map[string]string{
+				"OKTETO_URL":       "",
+				"OKTETO_CONTEXT":   "",
+				"OKTETO_TOKEN":     "some-token",
+				"OKTETO_NAMESPACE": "",
+			},
+			want: &Options{
+				Context:       "https://okteto.example.com",
+				Token:         "some-token",
+				IsOkteto:      true,
+				InferredToken: true,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for k, v := range tt.env {
+				t.Setenv(k, v)
+			}
+			tt.in.InitFromEnvVars()
+			assert.Equal(t, tt.want, tt.in)
 		})
 	}
 }
