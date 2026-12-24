@@ -321,9 +321,11 @@ func (ph *proxyHandler) getProxyHandler(token string, clusterConfig *rest.Config
 
 	handler := http.NewServeMux()
 
-	destinationURL := &url.URL{
-		Host:   strings.TrimPrefix(clusterConfig.Host, "https://"),
-		Scheme: "https",
+	// The reverse proxies join the path of the server to the path of every request, as client-go does
+	destinationURL, err := kubernetesServerURL(clusterConfig.Host)
+	if err != nil {
+		oktetoLog.Infof("could not parse the kubernetes server: %s", err)
+		return nil, err
 	}
 	proxy := httputil.NewSingleHostReverseProxy(destinationURL)
 	proxy.Transport = trans
@@ -361,6 +363,8 @@ func (ph *proxyHandler) getProxyHandler(token string, clusterConfig *rest.Config
 			reverseProxy.Transport = t
 		}
 
+		// The Host header is the host of the server, without its path. The path of the request stays the one of the
+		// request to the proxy until the reverse proxy forwards it: the translations tell the resource by it
 		r.Host = destinationURL.Host
 		var translateMergePatch func(name, namespace string, patch []byte) ([]byte, error)
 		switch {
@@ -433,6 +437,25 @@ func (ph *proxyHandler) getProxyHandler(token string, clusterConfig *rest.Config
 
 	return handler, nil
 
+}
+
+// kubernetesServerURL returns the URL of the server of a cluster. Its path, if any, is a prefix of the path of every
+// request to the Kubernetes API, as client-go does
+func kubernetesServerURL(host string) (*url.URL, error) {
+	serverURL, err := url.Parse(host)
+	if err == nil && serverURL.Scheme != "" && serverURL.Host != "" {
+		return serverURL, nil
+	}
+	// A host or a host:port pair without a scheme, as client-go accepts them. The proxy has always taken them for
+	// https servers
+	serverURL, err = url.Parse("https://" + host)
+	if err != nil {
+		return nil, fmt.Errorf("invalid kubernetes server %q: %w", host, err)
+	}
+	if serverURL.Path != "" && serverURL.Path != "/" {
+		return nil, fmt.Errorf("invalid kubernetes server %q: it must be a URL or a host:port pair", host)
+	}
+	return serverURL, nil
 }
 
 func (ph *proxyHandler) SetName(name string) {
