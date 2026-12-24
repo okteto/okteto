@@ -1844,3 +1844,99 @@ func TestService_ToDevPortForwards(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []forward.Forward{{Local: 8080, Remote: 80}}, dev.Forward)
 }
+
+func TestStack_MergeComposeOverrideReplicas(t *testing.T) {
+	baseYAML := `services:
+  app:
+    image: nginx:alpine
+    deploy:
+      replicas: 3
+`
+	tests := []struct {
+		name         string
+		overrideYAML string
+		extraYAML    string
+		expected     int32
+	}{
+		{
+			name: "explicit deploy.replicas 1 scales down base replicas",
+			overrideYAML: `services:
+  app:
+    deploy:
+      replicas: 1
+`,
+			expected: 1,
+		},
+		{
+			name: "explicit scale 1 scales down base replicas",
+			overrideYAML: `services:
+  app:
+    scale: 1
+`,
+			expected: 1,
+		},
+		{
+			name: "explicit top-level replicas 1 scales down base replicas",
+			overrideYAML: `services:
+  app:
+    replicas: 1
+`,
+			expected: 1,
+		},
+		{
+			name: "explicit deploy.replicas 0 scales down to zero",
+			overrideYAML: `services:
+  app:
+    deploy:
+      replicas: 0
+`,
+			expected: 0,
+		},
+		{
+			name: "omitted replicas in override preserves base replicas",
+			overrideYAML: `services:
+  app:
+    environment:
+      - DEBUG=true
+`,
+			expected: 3,
+		},
+		{
+			name: "subsequent override omitting replicas keeps scaled down count",
+			overrideYAML: `services:
+  app:
+    deploy:
+      replicas: 1
+`,
+			extraYAML: `services:
+  app:
+    environment:
+      - DEBUG=true
+`,
+			expected: 1,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			basePath := filepath.Join(dir, "docker-compose.yml")
+			overridePath := filepath.Join(dir, "docker-compose.override.yml")
+
+			require.NoError(t, os.WriteFile(basePath, []byte(baseYAML), 0600))
+			require.NoError(t, os.WriteFile(overridePath, []byte(tt.overrideYAML), 0600))
+
+			paths := []string{basePath}
+			if tt.extraYAML != "" {
+				extraPath := filepath.Join(dir, "docker-compose.extra.yml")
+				require.NoError(t, os.WriteFile(extraPath, []byte(tt.extraYAML), 0600))
+				paths = append(paths, extraPath)
+			}
+
+			stack, err := LoadStack("test", paths, false, afero.NewOsFs())
+			require.NoError(t, err)
+			require.Contains(t, stack.Services, "app")
+			assert.Equal(t, tt.expected, stack.Services["app"].Replicas)
+		})
+	}
+}
