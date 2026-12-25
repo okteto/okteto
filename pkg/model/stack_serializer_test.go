@@ -2799,6 +2799,20 @@ func TestComposeRestartPolicyNotSupportedFields(t *testing.T) {
 	}, s.Warnings.NotSupportedFields)
 }
 
+func TestComposeHealthcheckStartIntervalNotSupported(t *testing.T) {
+	manifest := `services:
+  app:
+    image: okteto/vote:1
+    healthcheck:
+      test: ["CMD", "true"]
+      start_period: 30s
+      start_interval: 5s`
+	s, err := ReadStack([]byte(manifest), true)
+	require.NoError(t, err)
+	assert.Equal(t, 30*time.Second, s.Services["app"].Healtcheck.StartPeriod)
+	assert.ElementsMatch(t, []string{"services[app].healthcheck.start_interval"}, s.Warnings.NotSupportedFields)
+}
+
 func TestSecretsExtensionValidation(t *testing.T) {
 	invalidYAML := `
 secrets:
