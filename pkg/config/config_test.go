@@ -32,6 +32,10 @@ func TestGetUserHomeDir(t *testing.T) {
 		os.Unsetenv(constants.OktetoHomeEnvVar)
 	}()
 
+	// the okteto folder comes from the home only when OKTETO_FOLDER isn't set. t.Setenv restores its value at the end
+	t.Setenv(constants.OktetoFolderEnvVar, "")
+	os.Unsetenv(constants.OktetoFolderEnvVar)
+
 	t.Setenv(constants.OktetoHomeEnvVar, dir)
 	home = GetUserHomeDir()
 	if home != dir {
