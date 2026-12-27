@@ -92,6 +92,12 @@ func TestTranslateHealthcheckCurlToHttp(t *testing.T) {
 			expectedTest: HealtcheckTest{},
 			expectedHTTP: HTTPHealtcheck{Path: "/health", Port: int32(8080)},
 		},
+		{
+			name:         "RegularCurlWithQuery",
+			test:         []string{"curl http://0.0.0.0:8080/health?ready=1"},
+			expectedTest: HealtcheckTest{},
+			expectedHTTP: HTTPHealtcheck{Path: "/health?ready=1", Port: int32(8080)},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			check := HealthCheck{
@@ -116,6 +122,41 @@ func Test_translateHealtcheckCurlToHTTPKeepsHTTPSCheck(t *testing.T) {
 
 	require.Nil(t, check.HTTP)
 	require.Equal(t, test, check.Test)
+}
+
+func Test_translateHealtcheckCurlToHTTPKeepsLossyChecks(t *testing.T) {
+	tests := []struct {
+		name string
+		test HealtcheckTest
+	}{
+		{
+			name: "pipe to grep",
+			test: HealtcheckTest{"sh", "-c", "curl -f http://0.0.0.0:8080/health | grep -q green"},
+		},
+		{
+			name: "chained curl",
+			test: HealtcheckTest{"sh", "-c", "curl -f http://0.0.0.0:8080/health && curl -f http://0.0.0.0:8081/ready"},
+		},
+		{
+			name: "trailing header flag",
+			test: HealtcheckTest{"curl", "-f", "http://0.0.0.0:8080/health", "-H", "Host: example.com"},
+		},
+		{
+			name: "non-local host",
+			test: HealtcheckTest{"curl", "-f", "http://db:8080/health"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			check := HealthCheck{Test: tc.test}
+
+			translateHealtcheckCurlToHTTP(&check)
+
+			require.Nil(t, check.HTTP)
+			require.Equal(t, tc.test, check.Test)
+		})
+	}
 }
 
 // A CMD-SHELL healthcheck that relies on shell syntax must keep its shell, otherwise the
