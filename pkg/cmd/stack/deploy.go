@@ -848,23 +848,33 @@ func waitForPodsToBeRunning(ctx context.Context, s *model.Stack, servicesToDeplo
 	}
 
 	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
 	timeoutDuration := 600 * time.Second
 	timeout := time.Now().Add(timeoutDuration)
 
 	selector := map[string]string{model.StackNameLabel: format.ResourceK8sMetaString(s.Name)}
 	for time.Now().Before(timeout) {
-		<-ticker.C
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+
 		pendingPods := numPods
 		podList, err := pods.ListBySelector(ctx, s.Namespace, selector, c)
 		if err != nil {
 			return err
 		}
 		for i := range podList {
+			svcName := podList[i].Labels[model.StackServiceNameLabel]
+			if len(cacheServicesToDeploy) > 0 && !cacheServicesToDeploy[svcName] {
+				continue
+			}
 			if podList[i].Status.Phase == apiv1.PodRunning || podList[i].Status.Phase == apiv1.PodSucceeded {
 				pendingPods--
 			}
 			if podList[i].Status.Phase == apiv1.PodFailed {
-				return fmt.Errorf("service '%s' has failed. Please check for errors and try again", podList[i].Labels[model.StackServiceNameLabel])
+				return fmt.Errorf("service '%s' has failed. Please check for errors and try again", svcName)
 			}
 		}
 		if pendingPods == 0 {
