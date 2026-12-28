@@ -20,6 +20,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/okteto/okteto/pkg/model"
+	"github.com/okteto/okteto/pkg/repository"
 )
 
 const (
@@ -258,7 +259,7 @@ func (u *UpMetricsMetadata) errorReason() string {
 func (u *UpMetricsMetadata) productProps() map[string]any {
 	repoURL := ""
 	if u.repoURL != "" {
-		repoURL = hashString(normalizeRepoURL(u.repoURL))
+		repoURL = hashString(repository.NormalizeURL(u.repoURL))
 	}
 	props := map[string]any{
 		"isBuildExecuted": u.isBuildExecuted,
@@ -286,7 +287,7 @@ func (a *Tracker) TrackUp(m *UpMetricsMetadata) {
 func (a *Tracker) TrackUpStarted(service, namespace, repoURL, workflowID string) {
 	hashedRepoURL := ""
 	if repoURL != "" {
-		hashedRepoURL = hashString(normalizeRepoURL(repoURL))
+		hashedRepoURL = hashString(repository.NormalizeURL(repoURL))
 	}
 	props := map[string]any{
 		"service":    hashService(service),

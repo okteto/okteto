@@ -16,6 +16,8 @@
 package repository
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/go-git/go-git/v5"
@@ -39,4 +41,27 @@ func TestGetRepoURLWithoutOriginUsesTheFirstRemoteByName(t *testing.T) {
 	}
 
 	require.Equal(t, map[string]int{"https://github.com/okteto/fork": 30}, urls)
+}
+
+// newGitRepoWithRemotes creates a git repository with the remotes of gitConfig, which go-git doesn't
+// create without a URL but reads
+func newGitRepoWithRemotes(t *testing.T, gitConfig string) string {
+	t.Helper()
+	dir := t.TempDir()
+	_, err := git.PlainInit(dir, false)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".git", "config"), []byte(gitConfig), 0600))
+	return dir
+}
+
+func TestGetRepoURLIsEmptyWhenTheOnlyRemoteHasNoURL(t *testing.T) {
+	dir := newGitRepoWithRemotes(t, "[remote \"origin\"]\n\tprune = true\n")
+
+	require.Empty(t, NewRepository(dir).GetAnonymizedRepo())
+}
+
+func TestGetRepoURLSkipsRemotesWithoutURL(t *testing.T) {
+	dir := newGitRepoWithRemotes(t, "[remote \"origin\"]\n\tprune = true\n[remote \"fork\"]\n\tprune = true\n[remote \"upstream\"]\n\turl = https://github.com/okteto/movies.git\n")
+
+	require.Equal(t, "https://github.com/okteto/movies", NewRepository(dir).GetAnonymizedRepo())
 }

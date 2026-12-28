@@ -30,8 +30,8 @@ const (
 )
 
 // GetDockerfile returns the dockerfile with the cache and registry translations
-func GetDockerfile(dockerFile string, okCtx OktetoContextInterface, repoURL, dockerfilePath, target string, buildArgs []string) (string, error) {
-	file, err := getTranslatedDockerFile(dockerFile, okCtx, repoURL, dockerFile, target, buildArgs)
+func GetDockerfile(dockerFile string, okCtx OktetoContextInterface, repo string, buildArgs []string) (string, error) {
+	file, err := getTranslatedDockerFile(dockerFile, okCtx, repo, buildArgs)
 	if err != nil {
 		return "", errors.Wrap(err, "failed to create temporary build folder")
 	}
@@ -39,8 +39,8 @@ func GetDockerfile(dockerFile string, okCtx OktetoContextInterface, repoURL, doc
 	return file, nil
 }
 
-func getTranslatedDockerFile(filename string, okCtx OktetoContextInterface, repoURL, dockerfilePath, target string, buildArgs []string) (string, error) {
-	translator, err := newDockerfileTranslator(okCtx, repoURL, dockerfilePath, target, buildArgs)
+func getTranslatedDockerFile(filename string, okCtx OktetoContextInterface, repo string, buildArgs []string) (string, error) {
+	translator, err := newDockerfileTranslator(okCtx, repo, buildArgs)
 	if err != nil {
 		return "", err
 	}

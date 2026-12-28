@@ -16,8 +16,6 @@ package build
 import (
 	"bufio"
 	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -76,7 +74,7 @@ type DockerfileTranslator struct {
 	translators     []translator
 }
 
-func newDockerfileTranslator(okCtx OktetoContextInterface, repoURL, dockerfilePath, target string, buildArgs []string) (*DockerfileTranslator, error) {
+func newDockerfileTranslator(okCtx OktetoContextInterface, repo string, buildArgs []string) (*DockerfileTranslator, error) {
 	dockerfileTmpFolder := filepath.Join(config.GetOktetoHome(), ".dockerfile")
 	if err := os.MkdirAll(dockerfileTmpFolder, 0700); err != nil {
 		return nil, fmt.Errorf("failed to create %s: %w", dockerfileTmpFolder, err)
@@ -87,7 +85,7 @@ func newDockerfileTranslator(okCtx OktetoContextInterface, repoURL, dockerfilePa
 		tmpFileCreator: osTmpFileCreator{},
 		tmpFolder:      dockerfileTmpFolder,
 		fileTranslators: []fileTranslator{
-			newCacheMountTranslator(repoURL, dockerfilePath, target, buildArgs),
+			newCacheMountTranslator(repo, buildArgs),
 		},
 		translators: []translator{
 			newRegistryTranslator(okCtx),
@@ -186,14 +184,12 @@ func (rt registryTranslator) translate(line string) string {
 }
 
 type cacheMountTranslator struct {
-	repo           string
-	dockerfilePath string
-	buildTarget    string
-	buildArgs      map[string]string
-	hash           func(repositoryURL, dockerfilePath, buildTarget, cacheTarget string) string
+	repo      string
+	buildArgs map[string]string
+	hash      func(repo, folder string) string
 }
 
-func newCacheMountTranslator(repo, dockerfilePath, target string, buildArgs []string) cacheMountTranslator {
+func newCacheMountTranslator(repo string, buildArgs []string) cacheMountTranslator {
 	args := map[string]string{}
 	for _, arg := range buildArgs {
 		if key, value, ok := strings.Cut(arg, "="); ok {
@@ -202,25 +198,10 @@ func newCacheMountTranslator(repo, dockerfilePath, target string, buildArgs []st
 	}
 
 	return cacheMountTranslator{
-		repo:           repo,
-		dockerfilePath: dockerfilePath,
-		buildTarget:    target,
-		buildArgs:      args,
-		hash:           generateProjectHash,
+		repo:      repo,
+		buildArgs: args,
+		hash:      CacheMountID,
 	}
-}
-
-func generateProjectHash(repositoryURL, dockerfilePath, buildTarget, cacheTarget string) string {
-	// Create input string for hashing
-	input := fmt.Sprintf("build-%s-%s-%s-%s", repositoryURL, dockerfilePath, buildTarget, cacheTarget)
-
-	// Generate SHA256 hash
-	hasher := sha256.New()
-	hasher.Write([]byte(input))
-	hash := hasher.Sum(nil)
-
-	// Return first 12 characters of hex hash for readability
-	return hex.EncodeToString(hash)[:12]
 }
 
 // translate adds an id to every cache mount without one. BuildKit's parser finds the mounts,
@@ -244,7 +225,7 @@ func (cmt cacheMountTranslator) translate(dockerfile []byte) []byte {
 		ids := make([]string, len(mounts))
 		for i, m := range mounts {
 			if m.Type == instructions.MountTypeCache && m.CacheID == "" {
-				ids[i] = cmt.hash(cmt.repo, cmt.dockerfilePath, cmt.buildTarget, m.Target)
+				ids[i] = cmt.hash(cmt.repo, m.Target)
 			}
 		}
 		if !slices.ContainsFunc(ids, func(id string) bool { return id != "" }) {

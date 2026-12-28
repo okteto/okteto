@@ -41,7 +41,6 @@ import (
 	"github.com/okteto/okteto/pkg/log/io"
 	"github.com/okteto/okteto/pkg/model"
 	"github.com/okteto/okteto/pkg/okteto"
-	"github.com/okteto/okteto/pkg/repository"
 	"github.com/okteto/okteto/pkg/types"
 	"github.com/spf13/afero"
 	"gopkg.in/yaml.v2"
@@ -105,7 +104,7 @@ RUN /okteto/bin/okteto registrytoken install --force --log-output=json
 ARG {{ .GitCredentialsEndpointArgName }}{{ end }}
 
 RUN \
-  {{range $key, $path := .Caches }}--mount=type=cache,id={{cacheID $.RepositoryURL $.ManifestName $.TestName $path}},target={{$path}},sharing=private {{end}}\
+  {{range $key, $path := .Caches }}--mount=type=cache,id={{cacheID $path}},target={{$path}},sharing=private {{end}}\
   --mount=type=secret,id=known_hosts \
   --mount=type=secret,id={{ .SSHAgentSocketArgName }},env=SSH_AUTH_SOCK \
   --mount=type=secret,id={{ .TokenSecretID }},env={{ .TokenArgName }} \
@@ -214,7 +213,7 @@ type Params struct {
 	CommandFlags []string
 	Caches       []string
 	Hosts        []model.Host
-	// TestName is the name of the test container, used for cache isolation
+	// TestName is the name of the test container, passed to remote-run with --name
 	TestName string
 	// IgnoreRules are the ignoring rules added to this build execution.
 	// Rules follow the .dockerignore syntax as defined in:
@@ -275,8 +274,6 @@ type dockerfileTemplateProperties struct {
 	InternalAPIIP                string
 	Caches                       []string
 	TestName                     string
-	ManifestName                 string
-	RepositoryURL                string
 	Artifacts                    []model.Artifact
 	Secrets                      []FileSecret
 	// GitCredentialsEndpointArgName is the URL the Git credential helper gets the credentials from.
@@ -540,14 +537,10 @@ func (r *Runner) createDockerfile(tmpDir string, params *Params) (string, error)
 		return "", err
 	}
 
-	// Get repository URL for cache ID generation
-	repoURL := ""
-	if params.Manifest != nil && params.Manifest.ManifestPath != "" {
-		repo := repository.NewRepository(params.Manifest.ManifestPath)
-		repoURL = repo.GetAnonymizedRepo()
-	}
-	if repoURL == "" {
-		repoURL = params.Manifest.ManifestPath
+	repo, root := testCacheRepository(params.Manifest.ManifestPath, cwd)
+	testContext := params.ContextAbsolutePathOverride
+	if testContext == "" {
+		testContext = cwd
 	}
 
 	tmpl := template.
@@ -555,8 +548,8 @@ func (r *Runner) createDockerfile(tmpDir string, params *Params) (string, error)
 			Funcs(template.FuncMap{
 				"join":        strings.Join,
 				"commandFlag": CommandFlag,
-				"cacheID": func(repoURL, manifestName, testName, path string) string {
-					return generateCacheID(repoURL, manifestName, testName, path)
+				"cacheID": func(cache string) string {
+					return buildCmd.CacheMountID(repo, testCacheFolder(root, testContext, cache))
 				},
 			}).
 			Parse(dockerfileTemplate))
@@ -589,8 +582,6 @@ func (r *Runner) createDockerfile(tmpDir string, params *Params) (string, error)
 		Command:                       params.Command,
 		Caches:                        params.Caches,
 		TestName:                      params.TestName,
-		ManifestName:                  params.Manifest.Name,
-		RepositoryURL:                 repoURL,
 		Artifacts:                     params.Artifacts,
 		SSHAgentHostname:              params.SSHAgentHostname,
 		SSHAgentHostnameArgName:       constants.OktetoSshAgentHostnameEnvVar,
@@ -833,20 +824,6 @@ func formatEnvVarValueForDocker(value string) string {
 	result.WriteString("\"")
 
 	return result.String()
-}
-
-// generateCacheID creates a unique cache identifier based on repository, manifest name, and test name
-func generateCacheID(repositoryURL, manifestName, testName, path string) string {
-	// Create input string for hashing
-	input := fmt.Sprintf("test-%s-%s-%s-%s", repositoryURL, manifestName, testName, path)
-
-	// Generate SHA256 hash
-	hasher := sha256.New()
-	hasher.Write([]byte(input))
-	hash := hasher.Sum(nil)
-
-	// Return first 12 characters of hex hash for readability
-	return hex.EncodeToString(hash)[:12]
 }
 
 func generateRandomSocketNameString() string {
