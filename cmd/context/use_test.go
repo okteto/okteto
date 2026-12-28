@@ -103,6 +103,7 @@ func Test_Run_VanillaK8sContextWithOktetoToken(t *testing.T) {
 	tests := []struct {
 		name       string
 		ctxStore   *okteto.ContextStore
+		overrideNs string
 		expectedNs string
 	}{
 		{
@@ -140,12 +141,35 @@ func Test_Run_VanillaK8sContextWithOktetoToken(t *testing.T) {
 			},
 			expectedNs: "custom-ns",
 		},
+		{
+			name: "explicit namespace overrides stored namespace on existing vanilla cluster",
+			ctxStore: &okteto.ContextStore{
+				CurrentContext: "https://okteto.example.com",
+				Contexts: map[string]*okteto.Context{
+					"https://okteto.example.com": {
+						Name:      "https://okteto.example.com",
+						Namespace: "fran",
+						Token:     "valid-token",
+						IsOkteto:  true,
+					},
+					"gke_vanilla_cluster": {
+						Name:      "gke_vanilla_cluster",
+						Namespace: "custom-ns",
+						IsOkteto:  false,
+					},
+				},
+			},
+			overrideNs: "dev",
+			expectedNs: "dev",
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv(model.OktetoNamespaceEnvVar, "")
 			t.Setenv(model.OktetoDomainEnvVar, "")
+			prevStore := okteto.CurrentStore
+			t.Cleanup(func() { okteto.CurrentStore = prevStore })
 			okteto.CurrentStore = tt.ctxStore
 
 			// Failing Okteto client ensures initOktetoContext is never called for a vanilla k8s context.
@@ -160,6 +184,7 @@ func Test_Run_VanillaK8sContextWithOktetoToken(t *testing.T) {
 
 			err := ctxController.Run(context.Background(), &Options{
 				Context:      "gke_vanilla_cluster",
+				Namespace:    tt.overrideNs,
 				IsCtxCommand: true,
 				Save:         true,
 			})
@@ -167,6 +192,7 @@ func Test_Run_VanillaK8sContextWithOktetoToken(t *testing.T) {
 			assert.Equal(t, "gke_vanilla_cluster", okteto.GetContext().Name)
 			assert.Equal(t, tt.expectedNs, okteto.GetContext().Namespace)
 			assert.False(t, okteto.GetContext().IsOkteto)
+			assert.Empty(t, okteto.GetContext().Token)
 		})
 	}
 }
