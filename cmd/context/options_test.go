@@ -337,7 +337,7 @@ func Test_initFromEnvVarsWithKubeconfigCluster(t *testing.T) {
 		CurrentContext: "vanilla-k8s-cluster",
 	})
 	require.NoError(t, err)
-	defer os.Remove(file)
+	t.Cleanup(func() { _ = os.Remove(file) })
 
 	tests := []struct {
 		name string
@@ -401,6 +401,9 @@ func Test_initFromEnvVarsWithKubeconfigCluster(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			prevStore := okteto.CurrentStore
+			t.Cleanup(func() { okteto.CurrentStore = prevStore })
+			okteto.CurrentStore = &okteto.ContextStore{}
 			for k, v := range tt.env {
 				t.Setenv(k, v)
 			}

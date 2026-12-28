@@ -98,7 +98,7 @@ func Test_Run_VanillaK8sContextWithOktetoToken(t *testing.T) {
 		CurrentContext: "gke_vanilla_cluster",
 	})
 	require.NoError(t, err)
-	defer os.Remove(file)
+	t.Cleanup(func() { _ = os.Remove(file) })
 
 	tests := []struct {
 		name       string
