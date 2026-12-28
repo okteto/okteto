@@ -15,6 +15,7 @@ package commands
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -27,6 +28,9 @@ import (
 	"github.com/okteto/okteto/pkg/constants"
 	"github.com/okteto/okteto/pkg/model"
 )
+
+// errUpExited is returned when the okteto up command exits before being ready
+var errUpExited = errors.New("okteto up failed")
 
 // UpOptions has the options for okteto up command
 type UpOptions struct {
@@ -46,7 +50,27 @@ type UpCommandProcessResult struct {
 	WaitGroup *sync.WaitGroup
 	ErrorChan chan error
 	Pid       *os.Process
-	Output    bytes.Buffer
+	Output    *CommandOutput
+}
+
+// CommandOutput stores the output of a command and can be read while the command is still running
+type CommandOutput struct {
+	buf bytes.Buffer
+	mu  sync.Mutex
+}
+
+// Write implements io.Writer
+func (o *CommandOutput) Write(p []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.buf.Write(p)
+}
+
+// String returns the output written so far
+func (o *CommandOutput) String() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.buf.String()
 }
 
 // RunOktetoUp runs an okteto up command
@@ -55,9 +79,9 @@ func RunOktetoUp(oktetoPath string, upOptions *UpOptions) (*UpCommandProcessResu
 	upErrorChannel := make(chan error, 1)
 
 	cmd := getUpCmd(oktetoPath, upOptions)
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
+	out := &CommandOutput{}
+	cmd.Stdout = out
+	cmd.Stderr = out
 
 	log.Printf("Running up command: %s", cmd.String())
 	if err := cmd.Start(); err != nil {
@@ -77,6 +101,10 @@ func RunOktetoUp(oktetoPath string, upOptions *UpOptions) (*UpCommandProcessResu
 	}()
 
 	if err := waitForReady(upOptions.Namespace, upOptions.Name, upOptions.OktetoHome, upErrorChannel); err != nil {
+		// the output is already logged if the command exited
+		if !errors.Is(err, errUpExited) {
+			log.Printf("okteto up was not ready: %s.\nOutput:\n%s", err, out)
+		}
 		return nil, err
 	}
 
@@ -235,7 +263,7 @@ func waitForReady(namespace, name, oktetoHome string, upErrorChannel chan error)
 	for {
 		select {
 		case <-upErrorChannel:
-			return fmt.Errorf("okteto up failed")
+			return errUpExited
 		case <-to.C:
 			return fmt.Errorf("development container was never ready")
 		case <-ticker.C:

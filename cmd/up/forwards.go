@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"time"
 
 	oktetoErrors "github.com/okteto/okteto/pkg/errors"
@@ -80,10 +81,7 @@ func (up *upContext) forwards(ctx context.Context) error {
 		return err
 	}
 
-	if isNeededGlobalForwarder(up.Manifest.GlobalForward) {
-		up.GlobalForwarderStatus = make(chan error, 1)
-		go up.setGlobalForwardsIfRequiredLoop(ctx)
-	}
+	up.startGlobalForwards(ctx)
 
 	return nil
 }
@@ -131,10 +129,7 @@ func (up *upContext) sshForwards(ctx context.Context) error {
 		return fmt.Errorf("failed to add entry to your SSH config file")
 	}
 
-	if isNeededGlobalForwarder(up.Manifest.GlobalForward) {
-		up.GlobalForwarderStatus = make(chan error, 1)
-		go up.setGlobalForwardsIfRequiredLoop(ctx)
-	}
+	up.startGlobalForwards(ctx)
 
 	return nil
 }
@@ -200,25 +195,36 @@ func addToForwarder(up *upContext) error {
 	}
 }
 
-func (up *upContext) setGlobalForwardsIfRequiredLoop(ctx context.Context) {
+// startGlobalForwards opens the global forwards in the background. Every activation creates a new forwarder, so the
+// forwards already added are tracked per activation: tracking them in the manifest would leave the ports closed after
+// a reconnection.
+func (up *upContext) startGlobalForwards(ctx context.Context) {
+	pending := slices.Clone(up.Manifest.GlobalForward)
+	if !isNeededGlobalForwarder(pending) {
+		return
+	}
+
+	status := make(chan error, 1)
+	up.GlobalForwarderStatus = status
+	// up.success is only true at this point if the development container was already running before this activation
+	isReconnection := up.success
+	go up.setGlobalForwardsIfRequiredLoop(ctx, up.Forwarder, pending, isReconnection, status)
+}
+
+func (up *upContext) setGlobalForwardsIfRequiredLoop(ctx context.Context, fw forwarder, pending []forward.GlobalForward, isReconnection bool, status chan<- error) {
 	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
 
-	for {
-		if !isNeededGlobalForwarder(up.Manifest.GlobalForward) {
-			return
-		}
-
+	for isNeededGlobalForwarder(pending) {
 		select {
 		case <-ticker.C:
-			err := addGlobalForwards(up)
-			if err != nil {
-				up.GlobalForwarderStatus <- err
+			if err := addGlobalForwards(up, fw, pending, isReconnection); err != nil {
+				status <- err
 				return
 			}
 
-			err = up.Forwarder.StartGlobalForwarding()
-			if err != nil {
-				up.GlobalForwarderStatus <- err
+			if err := fw.StartGlobalForwarding(); err != nil {
+				status <- err
 				return
 			}
 		case <-ctx.Done():
@@ -237,39 +243,50 @@ func isNeededGlobalForwarder(globalForwards []forward.GlobalForward) bool {
 	return false
 }
 
-func addGlobalForwards(up *upContext) error {
-	for idx, gf := range up.Manifest.GlobalForward {
-		if gf.IsAdded {
+// addGlobalForwards adds the pending global forwards to the forwarder. The ones whose local port is taken stay pending.
+// Any other error is returned, unless it is a reconnection: a session that was already working must not finish because
+// of a global forward, so the forward stays pending too
+func addGlobalForwards(up *upContext, fw forwarder, pending []forward.GlobalForward, isReconnection bool) error {
+	for idx := range pending {
+		if pending[idx].IsAdded {
 			continue
 		}
 
-		f := forward.Forward{
-			Local:       gf.Local,
-			Remote:      gf.Remote,
-			Service:     true,
-			IsGlobal:    true,
-			ServiceName: gf.ServiceName,
-			Labels:      gf.Labels,
+		err := addGlobalForward(up, fw, idx, pending[idx])
+		if err == nil {
+			pending[idx].IsAdded = true
+			continue
 		}
-
-		if gf.Labels != nil {
-			forwardWithServiceName, err := up.Forwarder.TransformLabelsToServiceName(f)
-			if err != nil {
-				return err
-			}
-			up.Manifest.GlobalForward[idx].ServiceName = forwardWithServiceName.ServiceName
-			f = forwardWithServiceName
+		if errors.Is(err, oktetoErrors.ErrPortAlreadyAllocated) {
+			continue
 		}
-
-		err := up.Forwarder.Add(f)
-		if err != nil {
-			if !errors.Is(err, oktetoErrors.ErrPortAlreadyAllocated) {
-				return err
-			}
-		} else {
-			up.Manifest.GlobalForward[idx].IsAdded = true
+		if !isReconnection {
+			return err
 		}
+		oktetoLog.Infof("could not add global forward '%s' after reconnecting, retrying: %s", pending[idx].String(), err)
 	}
 
 	return nil
+}
+
+func addGlobalForward(up *upContext, fw forwarder, idx int, gf forward.GlobalForward) error {
+	f := forward.Forward{
+		Local:       gf.Local,
+		Remote:      gf.Remote,
+		Service:     true,
+		IsGlobal:    true,
+		ServiceName: gf.ServiceName,
+		Labels:      gf.Labels,
+	}
+
+	if gf.Labels != nil {
+		forwardWithServiceName, err := fw.TransformLabelsToServiceName(f)
+		if err != nil {
+			return err
+		}
+		up.Manifest.GlobalForward[idx].ServiceName = forwardWithServiceName.ServiceName
+		f = forwardWithServiceName
+	}
+
+	return fw.Add(f)
 }

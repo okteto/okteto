@@ -123,6 +123,7 @@ func TestUpGlobalForwarding(t *testing.T) {
 	}
 	up1Result, err := commands.RunOktetoUp(oktetoPath, up1Options)
 	require.NoError(t, err)
+	logUpOutputOnFailure(t, up1Options.Name, up1Result)
 
 	svc1LocalEndpoint := "http://localhost:8091/index.html"
 	svc2LocalEndpoint := "http://localhost:8092/index.html"
@@ -144,6 +145,7 @@ func TestUpGlobalForwarding(t *testing.T) {
 	}
 	up2Result, err := commands.RunOktetoUp(oktetoPath, up2Options)
 	require.NoError(t, err)
+	logUpOutputOnFailure(t, up2Options.Name, up2Result)
 
 	require.False(t, commands.HasUpCommandFinished(up1Result.Pid.Pid), "Up1 output: %s", up1Result.Output)
 
@@ -182,4 +184,15 @@ func TestUpGlobalForwarding(t *testing.T) {
 	require.Equal(t, integration.GetContentFromURL(svc2LocalEndpoint, 5*time.Second), "")
 	require.Equal(t, integration.GetContentFromURL(svc3LocalEndpoint, 5*time.Second), "")
 	require.NoError(t, commands.RunOktetoDeleteNamespace(oktetoPath, namespaceOpts))
+}
+
+// logUpOutputOnFailure prints the whole output of an okteto up command if the test fails, including what it wrote
+// after being ready, such as its reconnections
+func logUpOutputOnFailure(t *testing.T, name string, up *commands.UpCommandProcessResult) {
+	t.Helper()
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("okteto up %s output:\n%s", name, up.Output)
+		}
+	})
 }
