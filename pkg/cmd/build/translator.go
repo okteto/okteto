@@ -71,7 +71,7 @@ type DockerfileTranslator struct {
 	tmpFileCreator tmpFileCreator
 	tmpFolder      string
 	tmpFileName    string
-	// fileTranslators rewrite the whole Dockerfile, before the line translators run
+	// fileTranslators rewrite the whole Dockerfile, after the line translators run
 	fileTranslators []fileTranslator
 	translators     []translator
 }
@@ -88,6 +88,7 @@ func newDockerfileTranslator(okCtx OktetoContextInterface, repoURL, dockerfilePa
 		tmpFolder:      dockerfileTmpFolder,
 		fileTranslators: []fileTranslator{
 			newCacheMountTranslator(repoURL, dockerfilePath, target, buildArgs),
+			registryRefTranslator{registries: newOktetoRegistries(okCtx)},
 		},
 		translators: []translator{
 			newRegistryTranslator(okCtx),
@@ -102,12 +103,24 @@ func (dt *DockerfileTranslator) translate(filename string) error {
 	}
 	defer readerFile.Close()
 
-	dockerfile, err := io.ReadAll(readerFile)
-	if err != nil {
+	// The line translators run first: the registry one replaces the first "okteto.dev" of a line,
+	// which could be inside a registry that a file translator already wrote
+	var dockerfile bytes.Buffer
+	scanner := bufio.NewScanner(readerFile)
+	for scanner.Scan() {
+		line := scanner.Text()
+		for _, translator := range dt.translators {
+			line = translator.translate(line)
+		}
+		fmt.Fprintln(&dockerfile, line)
+	}
+	if err := scanner.Err(); err != nil {
 		return err
 	}
+
+	result := dockerfile.Bytes()
 	for _, ft := range dt.fileTranslators {
-		dockerfile = ft.translate(dockerfile)
+		result = ft.translate(result)
 	}
 
 	dt.tmpFileName, err = dt.tmpFileCreator.Create(dt.tmpFolder)
@@ -121,25 +134,8 @@ func (dt *DockerfileTranslator) translate(filename string) error {
 	}
 	defer writerFile.Close()
 
-	scanner := bufio.NewScanner(bytes.NewReader(dockerfile))
-	datawriter := bufio.NewWriter(writerFile)
-	defer datawriter.Flush()
-
-	for scanner.Scan() {
-		line := scanner.Text()
-
-		result := line
-		for _, translator := range dt.translators {
-			result = translator.translate(result)
-		}
-
-		_, err := datawriter.WriteString(result + "\n")
-		if err != nil {
-			return fmt.Errorf("failed to write dockerfile: %w", err)
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return err
+	if _, err := writerFile.Write(result); err != nil {
+		return fmt.Errorf("failed to write dockerfile: %w", err)
 	}
 	return nil
 }

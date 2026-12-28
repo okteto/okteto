@@ -155,7 +155,7 @@ func TestNewDockerfileTranslator(t *testing.T) {
 
 			require.NoError(t, err)
 			require.NotNil(t, dt)
-			require.Len(t, dt.fileTranslators, 1)
+			require.Len(t, dt.fileTranslators, 2)
 			require.Len(t, dt.translators, tt.expectedTranslatorCount)
 			require.NotEmpty(t, dt.tmpFolder)
 		})
@@ -778,6 +778,32 @@ func TestDockerfileTranslator_TranslateCacheMountsAndRegistry(t *testing.T) {
 
 	require.NoError(t, err)
 	expected := "FROM registry.example.com/test-ns/base:1\nRUN --mount=id=</a>,type=cache,target=/a \\\n    --mount=id=</b>,type=cache,target=/b true\n"
+	assert.Equal(t, expected, opener.files["temp.dockerfile"].content)
+}
+
+// The line translator replaces the first "okteto.dev" of a line with a space before some
+// "okteto.dev". Those lines keep that result, even when the registry has "okteto.dev" in it.
+func TestDockerfileTranslator_TranslateRegistryLinesAndReferences(t *testing.T) {
+	opener := &mockOpener{files: map[string]*mockFile{}}
+	opener.files["input.dockerfile"] = newMockFile(`FROM okteto.dev/base:1
+RUN --mount=type=bind,from=okteto.dev/tools:1,target=/t docker pull okteto.dev/app:1
+COPY --from=okteto.dev/assets:1 /a /b`)
+	okCtx := &mockOktetoContext{namespace: "test-ns", registryURL: "registry.product.okteto.dev"}
+	dt := &DockerfileTranslator{
+		opener:          opener,
+		tmpFileCreator:  &mockTmpFileCreator{fileName: "temp.dockerfile"},
+		tmpFolder:       "/tmp",
+		fileTranslators: []fileTranslator{registryRefTranslator{registries: newOktetoRegistries(okCtx)}},
+		translators:     []translator{newRegistryTranslator(okCtx)},
+	}
+
+	err := dt.translate("input.dockerfile")
+
+	require.NoError(t, err)
+	expected := `FROM registry.product.okteto.dev/test-ns/base:1
+RUN --mount=type=bind,from=registry.product.okteto.dev/test-ns/tools:1,target=/t docker pull okteto.dev/app:1
+COPY --from=registry.product.okteto.dev/test-ns/assets:1 /a /b
+`
 	assert.Equal(t, expected, opener.files["temp.dockerfile"].content)
 }
 
