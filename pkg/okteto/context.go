@@ -86,6 +86,9 @@ type Context struct {
 	IsTrial            bool                 `json:"-" yaml:"-"`
 	DivertCRDSEnabled  bool                 `json:"-" yaml:"-"`
 	Gateway            *GatewayMetadata     `json:"-" yaml:"-"`
+
+	// RecommendedCLIVersion is the version of the Okteto CLI that the Okteto instance uses
+	RecommendedCLIVersion string `json:"-" yaml:"-"`
 }
 
 // GatewayMetadata contains Gateway API configuration for the cluster
