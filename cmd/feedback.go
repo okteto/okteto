@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	contextCMD "github.com/okteto/okteto/cmd/context"
 	"github.com/okteto/okteto/cmd/utils"
@@ -69,6 +70,9 @@ This is not a support channel. To get help, contact the support of Okteto.
 func validateFeedback(message string) error {
 	if message == "" {
 		return errors.New("the feedback is empty")
+	}
+	if !utf8.ValidString(message) {
+		return errors.New("the feedback isn't valid text: it must be UTF-8")
 	}
 	if len(message) > analytics.MaxFeedbackBytes {
 		return oktetoErrors.UserError{

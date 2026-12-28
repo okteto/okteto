@@ -131,3 +131,9 @@ func TestSplitByBytes(t *testing.T) {
 		})
 	}
 }
+
+func TestSplitByBytes_InvalidUTF8(t *testing.T) {
+	message := strings.Repeat("\x80", 300)
+
+	require.Equal(t, message, strings.Join(splitByBytes(message, 255), ""))
+}

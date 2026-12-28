@@ -37,6 +37,7 @@ func TestValidateFeedback(t *testing.T) {
 	require.NoError(t, validateFeedback(strings.Repeat("a", analytics.MaxFeedbackBytes)))
 	require.ErrorContains(t, validateFeedback(strings.Repeat("a", analytics.MaxFeedbackBytes+1)), "the feedback is too long")
 	require.ErrorContains(t, validateFeedback(""), "the feedback is empty")
+	require.ErrorContains(t, validateFeedback("it fails \x80"), "the feedback isn't valid text")
 }
 
 func TestFeedback_InvalidMessage(t *testing.T) {

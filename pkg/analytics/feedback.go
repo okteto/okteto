@@ -107,7 +107,7 @@ func splitByBytes(s string, size int) []string {
 	var parts []string
 	for len(s) > size {
 		end := size
-		for end > 0 && !utf8.RuneStart(s[end]) {
+		for end > size-utf8.UTFMax && !utf8.RuneStart(s[end]) {
 			end--
 		}
 		parts = append(parts, s[:end])
