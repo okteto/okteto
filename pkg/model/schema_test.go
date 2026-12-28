@@ -222,6 +222,7 @@ func Test_getStructKeys(t *testing.T) {
 				"model.Sync":                        {"folders", "rescanInterval", "compression", "verbose"},
 				"model.SyncFolder":                  {"localPath", "remotePath"},
 				"model.Test":                        {"image", "context", "commands", "depends_on", "profiles", "caches", "artifacts", "hosts", "skipIfNoFileChanges"},
+				"model.TestCache":                   {"path", "id", "sharing", "uid", "gid", "mode"},
 				"model.TestCommand":                 {"name", "command"},
 				"model.Timeout":                     {"default", "resources"},
 				"model.VolumeSpec":                  {"labels", "annotations", "size", "class"},

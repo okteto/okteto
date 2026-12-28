@@ -486,3 +486,23 @@ func TestDoBuild(t *testing.T) {
 		})
 	}
 }
+
+func TestCachesToHandBackKeepsOnlyTheCachesWithAnOwnerOrMode(t *testing.T) {
+	uid := uint32(1000)
+	withUID := model.TestCache{Path: "/go/pkg/mod", Sharing: model.CacheSharingPrivate, UID: &uid}
+	withMode := model.TestCache{Path: "node_modules", Sharing: model.CacheSharingPrivate, Mode: "0777"}
+
+	caches := cachesToHandBack([]model.TestCache{
+		{Path: "/root/.npm", Sharing: model.CacheSharingPrivate},
+		withUID,
+		{Path: "/root/.cache", ID: "go-build", Sharing: model.CacheSharingShared},
+		withMode,
+	})
+
+	require.Equal(t, []model.TestCache{withUID, withMode}, caches)
+}
+
+// A test with plain caches sends the same deployable as before, so its build cache stays valid
+func TestCachesToHandBackOfPlainCachesIsNil(t *testing.T) {
+	require.Nil(t, cachesToHandBack([]model.TestCache{{Path: "/root/.npm", Sharing: model.CacheSharingPrivate}}))
+}

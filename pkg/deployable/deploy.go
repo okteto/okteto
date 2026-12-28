@@ -97,6 +97,8 @@ type Entity struct {
 	External externalresource.Section
 	Divert   *model.DivertDeploy
 	Commands []model.DeployCommand
+	// Caches are the caches of a test that remote-run hands back once its commands end
+	Caches []model.TestCache `yaml:"caches,omitempty"`
 }
 
 // IsEmpty checks if the deployable entity is empty

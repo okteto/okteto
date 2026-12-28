@@ -957,7 +957,7 @@ func TestDockerfileWithCache(t *testing.T) {
 	caches := []string{"/my", "/cache", "/list"}
 	manifest := &model.Manifest{Name: "test-manifest"}
 	dockerfileName, err := rdc.createDockerfile("/test", &Params{
-		Caches:         caches,
+		Caches:         testCaches(caches...),
 		DockerfileName: "myDockerfile",
 		TestName:       "unit-test",
 		Manifest:       manifest,

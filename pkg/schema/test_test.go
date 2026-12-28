@@ -88,6 +88,108 @@ test:
         ip: 10.0.0.1`,
 		},
 		{
+			name: "valid cache formats",
+			manifest: `
+test:
+  caches:
+    commands: [go test ./...]
+    caches:
+      - node_modules
+      - path: /go/pkg/mod
+        id: go-mod
+        sharing: locked
+        uid: 1000
+        gid: 1000
+        mode: 0775
+      - path: /root/.cache
+        mode: "0755"`,
+		},
+		{
+			name: "invalid - cache without path",
+			manifest: `
+test:
+  invalid:
+    commands: [echo test]
+    caches:
+      - id: go-mod`,
+			expectErr: true,
+		},
+		{
+			name: "invalid - cache with unknown sharing",
+			manifest: `
+test:
+  invalid:
+    commands: [echo test]
+    caches:
+      - path: /cache
+        sharing: exclusive`,
+			expectErr: true,
+		},
+		{
+			name: "invalid - cache mode not octal",
+			manifest: `
+test:
+  invalid:
+    commands: [echo test]
+    caches:
+      - path: /cache
+        mode: "0789"`,
+			expectErr: true,
+		},
+		{
+			name: "invalid - cache with negative uid",
+			manifest: `
+test:
+  invalid:
+    commands: [echo test]
+    caches:
+      - path: /cache
+        uid: -1`,
+			expectErr: true,
+		},
+		{
+			name: "invalid - cache path with space",
+			manifest: `
+test:
+  invalid:
+    commands: [echo test]
+    caches:
+      - /my cache`,
+			expectErr: true,
+		},
+		{
+			name: "invalid - cache object path with comma",
+			manifest: `
+test:
+  invalid:
+    commands: [echo test]
+    caches:
+      - path: /cache,uid=0`,
+			expectErr: true,
+		},
+		{
+			name: "invalid - cache id with comma",
+			manifest: `
+test:
+  invalid:
+    commands: [echo test]
+    caches:
+      - path: /cache
+        id: go-mod,uid=0`,
+			expectErr: true,
+		},
+		{
+			name: "invalid - cache with additional properties",
+			manifest: `
+test:
+  invalid:
+    commands: [echo test]
+    caches:
+      - path: /cache
+        size: 1Gi`,
+			expectErr: true,
+		},
+		{
 			name: "invalid - missing commands",
 			manifest: `
 test:
@@ -203,4 +305,25 @@ func Test_Test_JsonSchema_IsAlignedWithManifest(t *testing.T) {
 
 	manifestKeys := model.GetStructKeys(model.Manifest{})
 	assert.ElementsMatch(t, manifestKeys["model.Test"], testPropKeys, "JSON Schema Test section should match Manifest Test section")
+}
+
+func Test_TestCaches_JsonSchema_IsAlignedWithManifest(t *testing.T) {
+	b, err := json.Marshal(NewJsonSchema())
+	require.NoError(t, err)
+
+	var s map[string]interface{}
+	require.NoError(t, json.Unmarshal(b, &s))
+
+	testSchema := s["properties"].(map[string]interface{})["test"].(map[string]interface{})
+	testProperties := testSchema["patternProperties"].(map[string]interface{})[".*"].(map[string]interface{})["properties"].(map[string]interface{})
+	cacheItem := testProperties["caches"].(map[string]interface{})["items"].(map[string]interface{})
+	cacheObject := cacheItem["oneOf"].([]interface{})[1].(map[string]interface{})
+
+	cachePropKeys := make([]string, 0)
+	for k := range cacheObject["properties"].(map[string]interface{}) {
+		cachePropKeys = append(cachePropKeys, k)
+	}
+
+	manifestKeys := model.GetStructKeys(model.Manifest{})
+	assert.ElementsMatch(t, manifestKeys["model.TestCache"], cachePropKeys, "JSON Schema test caches should match Manifest test caches")
 }

@@ -45,13 +45,13 @@ func TestTestCachesShareTheIDAcrossTestsManifestsAndBuilds(t *testing.T) {
 	caches := []string{"/go/pkg/mod", "/root/.cache/"}
 
 	unit := renderTestDockerfile(t, dir, &Params{
-		Caches:                      caches,
+		Caches:                      testCaches(caches...),
 		TestName:                    "unit",
 		Manifest:                    &model.Manifest{Name: "movies", ManifestPath: filepath.Join(dir, "okteto.yml")},
 		ContextAbsolutePathOverride: dir,
 	})
 	e2e := renderTestDockerfile(t, filepath.Join(dir, "e2e"), &Params{
-		Caches:                      caches,
+		Caches:                      testCaches(caches...),
 		TestName:                    "e2e",
 		Manifest:                    &model.Manifest{Name: "movies-e2e", ManifestPath: filepath.Join(dir, "e2e", "okteto.yml")},
 		ContextAbsolutePathOverride: filepath.Join(dir, "e2e", "tests"),
@@ -73,13 +73,13 @@ func TestRelativeTestCachesAreCountedFromTheRepositoryRoot(t *testing.T) {
 	manifest := &model.Manifest{Name: "movies", ManifestPath: filepath.Join(app, "okteto.yml")}
 
 	frontend := renderTestDockerfile(t, app, &Params{
-		Caches:                      []string{"node_modules"},
+		Caches:                      testCaches("node_modules"),
 		TestName:                    "frontend",
 		Manifest:                    manifest,
 		ContextAbsolutePathOverride: filepath.Join(app, "frontend"),
 	})
 	backend := renderTestDockerfile(t, app, &Params{
-		Caches:                      []string{"node_modules"},
+		Caches:                      testCaches("node_modules"),
 		TestName:                    "backend",
 		Manifest:                    manifest,
 		ContextAbsolutePathOverride: filepath.Join(app, "backend"),
@@ -96,7 +96,7 @@ func TestRelativeTestCachesOfALinkedCheckoutAreCountedFromTheRepositoryRoot(t *t
 	require.NoError(t, os.Symlink(dir, link))
 
 	dockerfile := renderTestDockerfile(t, link, &Params{
-		Caches:                      []string{"node_modules"},
+		Caches:                      testCaches("node_modules"),
 		Manifest:                    &model.Manifest{Name: "movies", ManifestPath: filepath.Join(link, "okteto.yml")},
 		ContextAbsolutePathOverride: filepath.Join(link, "frontend"),
 	})

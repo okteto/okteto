@@ -45,6 +45,7 @@ func getManifestSuggestionRules(manifestSchema interface{}) []*suggest.Rule {
 	manifestKeys["model.devType"] = manifestKeys["model.Dev"]
 	manifestKeys["model.testAlias"] = manifestKeys["model.Test"]
 	manifestKeys["model.testCommandAlias"] = manifestKeys["model.TestCommand"]
+	manifestKeys["model.testCacheAlias"] = manifestKeys["model.TestCache"]
 
 	for structName, structKeywords := range manifestKeys {
 		for _, keyword := range structKeywords {
@@ -75,6 +76,8 @@ func getManifestSuggestionRules(manifestSchema interface{}) []*suggest.Rule {
 		suggest.NewStrReplaceRule("in type model.devType", "the 'dev' object"),
 		suggest.NewStrReplaceRule("into model.devType", "into a 'dev' object"),
 		suggest.NewStrReplaceRule("in type model.testCommandAlias", "the 'test commands' object"),
+		suggest.NewStrReplaceRule("in type model.testCacheAlias", "a 'caches' item"),
+		suggest.NewStrReplaceRule("into model.testCacheAlias", "into a 'caches' item"),
 		suggest.NewStrReplaceRule("into model.testAlias", "into a 'test' object"),
 		suggest.NewStrReplaceRule("in type model.testAlias", "the 'test' object"),
 		suggest.NewStrReplaceRule("into model.deployInfoRaw", "into a 'deploy' object"),

@@ -14,11 +14,14 @@
 package remote
 
 import (
+	"fmt"
 	"path"
 	"path/filepath"
+	"strings"
 
 	buildCmd "github.com/okteto/okteto/pkg/cmd/build"
 	"github.com/okteto/okteto/pkg/filesystem"
+	"github.com/okteto/okteto/pkg/model"
 	"github.com/okteto/okteto/pkg/repository"
 )
 
@@ -50,6 +53,26 @@ func testCacheFolder(root, testContext, cache string) string {
 		rel = testContext
 	}
 	return path.Join(filepath.ToSlash(rel), cache)
+}
+
+// testCacheMount returns the --mount value of a test cache with the given id. An empty sharing is
+// private, the one test caches have always had.
+func testCacheMount(cache model.TestCache, id string) string {
+	sharing := cache.Sharing
+	if sharing == "" {
+		sharing = model.CacheSharingPrivate
+	}
+	options := []string{"type=cache", fmt.Sprintf("id=%s", id), fmt.Sprintf("target=%s", cache.Path), fmt.Sprintf("sharing=%s", sharing)}
+	if cache.UID != nil {
+		options = append(options, fmt.Sprintf("uid=%d", *cache.UID))
+	}
+	if cache.GID != nil {
+		options = append(options, fmt.Sprintf("gid=%d", *cache.GID))
+	}
+	if cache.Mode != "" {
+		options = append(options, fmt.Sprintf("mode=%s", cache.Mode))
+	}
+	return strings.Join(options, ",")
 }
 
 // realPath resolves the symbolic links in p, as git does with the root of a repository, so a

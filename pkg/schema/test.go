@@ -29,12 +29,65 @@ func (test) JSONSchema() *jsonschema.Schema {
 		},
 	})
 
+	cacheProps := jsonschema.NewProperties()
+	cacheProps.Set("path", &jsonschema.Schema{
+		Type:        &jsonschema.Type{Types: []string{"string"}},
+		Description: "Path of the folder to cache",
+		Pattern:     `^[^,\s]+$`,
+	})
+	cacheProps.Set("id", &jsonschema.Schema{
+		Type:        &jsonschema.Type{Types: []string{"string"}},
+		Description: "Id of the cache. Caches with the same id share their content, including Dockerfile cache mounts with the same id. When it is not set, Okteto generates one",
+		Pattern:     `^[^,\s]+$`,
+	})
+	cacheProps.Set("sharing", &jsonschema.Schema{
+		Type:        &jsonschema.Type{Types: []string{"string"}},
+		Description: "How concurrent runs use the cache: 'shared' lets them write to it at the same time, 'private' gives each one its own copy, and 'locked' makes them wait until it is free",
+		Enum:        []any{"shared", "private", "locked"},
+		Default:     "private",
+	})
+	cacheProps.Set("uid", &jsonschema.Schema{
+		Type:        &jsonschema.Type{Types: []string{"integer"}},
+		Description: "User id of the owner of the cache folder. It must match the uid of the Dockerfile cache mounts that share the cache",
+		Minimum:     "0",
+	})
+	cacheProps.Set("gid", &jsonschema.Schema{
+		Type:        &jsonschema.Type{Types: []string{"integer"}},
+		Description: "Group id of the owner of the cache folder. It must match the gid of the Dockerfile cache mounts that share the cache",
+		Minimum:     "0",
+	})
+	cacheProps.Set("mode", &jsonschema.Schema{
+		Description: "Permissions of the cache folder in octal, such as 0755. It must match the mode of the Dockerfile cache mounts that share the cache",
+		OneOf: []*jsonschema.Schema{
+			{
+				Type:    &jsonschema.Type{Types: []string{"string"}},
+				Pattern: "^[0-7]+$",
+			},
+			{
+				// YAML reads an unquoted 0755 as a number
+				Type:    &jsonschema.Type{Types: []string{"integer"}},
+				Minimum: "0",
+			},
+		},
+	})
+
 	testProps.Set("caches", &jsonschema.Schema{
 		Type:        &jsonschema.Type{Types: []string{"array"}},
 		Title:       "caches",
 		Description: withManifestRefDocLink("A list of cache mounts to be used as part of running the tests. This is used to speed up recurrent test executions where, for example, dependencies will not be reinstalled and will instead be mounted from the cache.", "caches-string-optional"),
 		Items: &jsonschema.Schema{
-			Type: &jsonschema.Type{Types: []string{"string"}},
+			OneOf: []*jsonschema.Schema{
+				{
+					Type:    &jsonschema.Type{Types: []string{"string"}},
+					Pattern: `^[^,\s]+$`,
+				},
+				{
+					Type:                 &jsonschema.Type{Types: []string{"object"}},
+					Properties:           cacheProps,
+					Required:             []string{"path"},
+					AdditionalProperties: jsonschema.FalseSchema,
+				},
+			},
 		},
 	})
 

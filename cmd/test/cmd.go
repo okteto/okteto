@@ -447,6 +447,7 @@ func doRun(ctx context.Context, servicesToTest []string, options *Options, ioCtr
 				// Added this for backward compatibility. Before the refactor we were having the env variables for the external
 				// resources in the environment, so including it to set the env vars in the remote-run
 				External: manifest.External,
+				Caches:   cachesToHandBack(test.Caches),
 			},
 			Manifest:                    manifest,
 			Command:                     remote.TestCommand,
@@ -581,4 +582,17 @@ func doBuild(ctx context.Context, manifest *model.Manifest, svcs []string, build
 		}
 	}
 	return false, nil
+}
+
+// cachesToHandBack returns the caches of a test that set a uid, gid or mode, the ones remote-run hands back once
+// the test ends. Leaving out the others keeps the deployable of a test with plain caches, and so its build cache, as
+// it was.
+func cachesToHandBack(caches []model.TestCache) []model.TestCache {
+	var result []model.TestCache
+	for _, cache := range caches {
+		if cache.UID != nil || cache.GID != nil || cache.Mode != "" {
+			result = append(result, cache)
+		}
+	}
+	return result
 }

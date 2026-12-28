@@ -65,6 +65,7 @@ func (dr *TestRunner) RunTest(ctx context.Context, params TestParameters) error 
 	// Masking has to be enabled after the platform values are added to be
 	// applied to them
 	oktetoLog.EnableMasking()
+	defer handBackCaches(params.Deployable.Caches)
 	for _, command := range params.Deployable.Commands {
 		oktetoLog.Information("Running '%s'", command.Name)
 

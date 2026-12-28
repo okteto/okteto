@@ -304,7 +304,7 @@ func TestResolveTestOverridesTarget(t *testing.T) {
 		Context:             "api",
 		Commands:            manifestCommands,
 		DependsOn:           []string{"lint"},
-		Caches:              []string{"/root/.cache/go-build"},
+		Caches:              []model.TestCache{{Path: "/root/.cache/go-build", Sharing: model.CacheSharingPrivate}},
 		Artifacts:           []model.Artifact{{Path: "coverage.txt", Destination: "coverage.txt"}},
 		Hosts:               []model.Host{{Hostname: "db", IP: "10.0.0.1"}},
 		SkipIfNoFileChanges: true,
