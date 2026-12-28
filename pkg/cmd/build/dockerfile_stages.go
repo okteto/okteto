@@ -77,6 +77,11 @@ func newStageResolver(buildArgs map[string]string, escapeToken rune) *stageResol
 // mounts updates the state with the instruction in node and returns the --mount flags of a RUN
 // or an ONBUILD RUN, in order, with the target of each cache mount resolved as far as the CLI can.
 func (r *stageResolver) mounts(node *parser.Node) ([]*instructions.Mount, error) {
+	if strings.EqualFold(node.Value, command.Run) {
+		// The flags are enough to find the mounts. A RUN with a flag this BuildKit version doesn't
+		// know, from a newer "# syntax=" frontend, still gets its ids.
+		return r.runMounts(node.Flags, r.stage)
+	}
 	inst, err := instructions.ParseInstructionWithLinter(node, r.lint)
 	if err != nil {
 		if strings.EqualFold(node.Value, command.From) {
@@ -95,8 +100,6 @@ func (r *stageResolver) mounts(node *parser.Node) ([]*instructions.Mount, error)
 		r.env(c)
 	case *instructions.WorkdirCommand:
 		r.workdir(c)
-	case *instructions.RunCommand:
-		return r.runMounts(node.Flags, r.stage)
 	case *instructions.OnbuildCommand:
 		return r.onbuildMounts(node)
 	}

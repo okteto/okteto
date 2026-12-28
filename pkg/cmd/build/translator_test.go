@@ -720,6 +720,11 @@ RUN --mount=id=</a>,type=cache,target=/a \
 			expected:   "FROM alpine\nRUN --mount=type=cache,target=/a\\\"b true\nRUN --mount=id=</c>,type=cache,target=/c true\n",
 		},
 		{
+			name:       "run with a flag the CLI doesn't know",
+			dockerfile: "FROM alpine\nWORKDIR /app\nRUN --newflag=x --mount=type=cache,target=/a \\\n    --mount=type=cache,target=b true\n",
+			expected:   "FROM alpine\nWORKDIR /app\nRUN --newflag=x --mount=id=</a>,type=cache,target=/a \\\n    --mount=id=</app/b>,type=cache,target=b true\n",
+		},
+		{
 			name:       "check comment before an instruction",
 			dockerfile: "FROM node:20\n# check=skip=SecretsUsedInArgOrEnv\nARG NPM_TOKEN\nRUN --mount=type=cache,target=/root/.npm npm ci\n",
 			expected:   "FROM node:20\n# check=skip=SecretsUsedInArgOrEnv\nARG NPM_TOKEN\nRUN --mount=id=</root/.npm>,type=cache,target=/root/.npm npm ci\n",
