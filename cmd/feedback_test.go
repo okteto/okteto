@@ -45,8 +45,9 @@ func TestFeedback_InvalidMessage(t *testing.T) {
 		args     []string
 		expected string
 	}{
-		{name: "without message", args: []string{}, expected: "the feedback is empty"},
-		{name: "blank message", args: []string{"--message", "  \n"}, expected: "the feedback is empty"},
+		{name: "without message", args: []string{}, expected: "accepts 1 arg(s), but received 0"},
+		{name: "message without quotes", args: []string{"it", "fails"}, expected: "accepts 1 arg(s), but received 2"},
+		{name: "blank message", args: []string{"  \n"}, expected: "the feedback is empty"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

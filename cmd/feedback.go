@@ -36,9 +36,8 @@ type feedbackSender interface {
 
 // Feedback sends feedback about Okteto
 func Feedback(sender feedbackSender) *cobra.Command {
-	var message string
-	cmd := &cobra.Command{
-		Use:   "feedback",
+	return &cobra.Command{
+		Use:   "feedback <message>",
 		Short: "Send feedback about Okteto",
 		Long: `Send feedback about Okteto.
 
@@ -46,10 +45,10 @@ Don't include tokens, secrets, or customer data.
 
 This is not a support channel. To get help, contact the support of Okteto.
 `,
-		Example: `  okteto feedback --message "okteto test doesn't say which test failed"`,
-		Args:    utils.NoArgsAccepted("https://okteto.com/docs/reference/okteto-cli/#feedback"),
+		Example: `  okteto feedback "okteto test doesn't say which test failed"`,
+		Args:    utils.ExactArgsAccepted(1, "https://okteto.com/docs/reference/okteto-cli/#feedback"),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			message = strings.TrimSpace(message)
+			message := strings.TrimSpace(args[0])
 			if err := validateFeedback(message); err != nil {
 				return err
 			}
@@ -65,16 +64,11 @@ This is not a support channel. To get help, contact the support of Okteto.
 			return sendFeedback(ctx, sender, message, okteto.GetContext().Token)
 		},
 	}
-	cmd.Flags().StringVarP(&message, "message", "m", "", "the feedback")
-	return cmd
 }
 
 func validateFeedback(message string) error {
 	if message == "" {
-		return oktetoErrors.UserError{
-			E:    errors.New("the feedback is empty"),
-			Hint: "Write it with the flag '--message'",
-		}
+		return errors.New("the feedback is empty")
 	}
 	if len(message) > analytics.MaxFeedbackBytes {
 		return oktetoErrors.UserError{
