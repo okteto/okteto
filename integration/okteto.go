@@ -88,7 +88,8 @@ func GetTestNamespace(name string) string {
 	}
 	// To avoid namespace name conflicts, we hash the test name, and add a timestamp and the OS as prefix
 	sha := fmt.Sprintf("%x", sha256.Sum256([]byte(name)))
-	finalName := fmt.Sprintf("%d-%s-%s", time.Now().Unix(), runtimeOS, sha[:8])
+	// Only the last 10 digits of the nanoseconds, so the endpoint hosts fit in 63 characters
+	finalName := fmt.Sprintf("%010d-%s-%s", time.Now().UnixNano()%1e10, runtimeOS, sha[:8])
 	if prefix := os.Getenv("OKTETO_NAMESPACE_PREFIX"); prefix != "" {
 		finalName = fmt.Sprintf("%s-%s", prefix, finalName)
 	}
