@@ -22,6 +22,7 @@ import (
 	"github.com/spf13/afero"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 )
 
 type fakeWorkingDirGetter struct {
@@ -200,6 +201,75 @@ func TestServiceHasher_HashBuildContextWithError(t *testing.T) {
 			assert.Equal(t, tt.expectedHash, hash)
 
 			repoController.AssertExpectations(t)
+		})
+	}
+}
+
+func TestServiceHasher_HashIsStableWithMultipleSecrets(t *testing.T) {
+	sh := &serviceHasher{
+		fs:     afero.NewMemMapFs(),
+		ioCtrl: io.NewIOController(),
+	}
+	buildInfo := &build.Info{
+		Secrets: build.Secrets{
+			"api_key":   {Env: "API_KEY"},
+			"ca_cert":   {File: "certs/ca.pem"},
+			"git_token": {Env: "GIT_TOKEN"},
+			"npmrc":     {File: ".npmrc"},
+			"pip_conf":  {File: "pip.conf"},
+		},
+	}
+
+	expected := sh.hash(buildInfo, "commit", "diff")
+	// Go randomizes map iteration order, so hash the same secrets many times
+	for range 100 {
+		require.Equal(t, expected, sh.hash(buildInfo, "commit", "diff"))
+	}
+}
+
+func TestServiceHasher_HashChangesWithSecrets(t *testing.T) {
+	base := build.Secrets{
+		"npmrc": {File: ".npmrc"},
+		"token": {Env: "TOKEN"},
+	}
+
+	tests := []struct {
+		secrets build.Secrets
+		name    string
+	}{
+		{
+			name:    "different file",
+			secrets: build.Secrets{"npmrc": {File: "other/.npmrc"}, "token": {Env: "TOKEN"}},
+		},
+		{
+			name:    "different env var",
+			secrets: build.Secrets{"npmrc": {File: ".npmrc"}, "token": {Env: "OTHER_TOKEN"}},
+		},
+		{
+			name:    "different secret name",
+			secrets: build.Secrets{"npmrc": {File: ".npmrc"}, "other_token": {Env: "TOKEN"}},
+		},
+		{
+			name:    "secret removed",
+			secrets: build.Secrets{"npmrc": {File: ".npmrc"}},
+		},
+		{
+			name:    "no secrets",
+			secrets: nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sh := &serviceHasher{
+				fs:     afero.NewMemMapFs(),
+				ioCtrl: io.NewIOController(),
+			}
+
+			baseHash := sh.hash(&build.Info{Secrets: base}, "commit", "diff")
+			hash := sh.hash(&build.Info{Secrets: tt.secrets}, "commit", "diff")
+
+			require.NotEqual(t, baseHash, hash)
 		})
 	}
 }
