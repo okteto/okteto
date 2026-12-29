@@ -206,6 +206,8 @@ func (ob *OktetoBuilder) buildWithOkteto(ctx context.Context, buildOptions *type
 		repoURL = buildOptions.Manifest.ManifestPath
 	}
 
+	buildOptions.BuildArgs = newOktetoRegistries(ob.OktetoContext).expandBuildArgs(buildOptions.BuildArgs)
+
 	var err error
 	if buildOptions.File != "" {
 		// Preserve the original user-facing path before translation
