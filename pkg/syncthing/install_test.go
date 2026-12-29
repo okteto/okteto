@@ -106,7 +106,7 @@ func Test_getBinaryPathInDownload(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			p := getBinaryPathInDownload("dir", u)
+			p := getBinaryPathInDownload(u)
 
 			if !strings.Contains(p, version) {
 				t.Errorf("got %s, expected to include %s", p, version)

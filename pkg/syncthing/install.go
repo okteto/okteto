@@ -17,13 +17,13 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
-	getter "github.com/hashicorp/go-getter"
 	"github.com/okteto/okteto/pkg/filesystem"
 	oktetoLog "github.com/okteto/okteto/pkg/log"
 	"github.com/okteto/okteto/pkg/model"
@@ -48,7 +48,7 @@ var (
 )
 
 // Install installs syncthing locally
-func Install(p getter.ProgressTracker) error {
+func Install(p ProgressTracker) error {
 	oktetoLog.Infof("installing syncthing for %s/%s", runtime.GOOS, runtime.GOARCH)
 
 	minimum := GetMinimumVersion()
@@ -57,34 +57,23 @@ func Install(p getter.ProgressTracker) error {
 		return err
 	}
 
-	opts := []getter.ClientOption{}
-	if p != nil {
-		opts = []getter.ClientOption{getter.WithProgress(p)}
-	}
-
 	dir, err := os.MkdirTemp("", "")
 	if err != nil {
 		return fmt.Errorf("failed to create temp download dir")
 	}
 
-	client := &getter.Client{
-		Src:     downloadURL,
-		Dst:     dir,
-		Mode:    getter.ClientModeDir,
-		Options: opts,
-	}
-
 	defer os.RemoveAll(dir)
 
-	if err := client.Get(); err != nil {
-		return fmt.Errorf("failed to download syncthing from %s: %w", client.Src, err)
+	archive := filepath.Join(dir, path.Base(downloadURL))
+	if err := download(downloadURL, archive, p); err != nil {
+		return fmt.Errorf("failed to download syncthing from %s: %w", downloadURL, err)
 	}
 
 	i := getInstallPath()
-	b := getBinaryPathInDownload(dir, downloadURL)
+	b := filepath.Join(dir, getBinaryName())
 
-	if _, err := os.Stat(b); err != nil {
-		return fmt.Errorf("%s didn't include the syncthing binary: %w", downloadURL, err)
+	if err := extractFile(archive, getBinaryPathInDownload(downloadURL), b); err != nil {
+		return fmt.Errorf("failed to extract the syncthing binary from %s: %w", downloadURL, err)
 	}
 
 	// skipcq GSC-G302 syncthing is a binary so it needs exec permissions
@@ -201,9 +190,12 @@ func GetDownloadURL(os, arch, version string) (string, error) {
 	return "", fmt.Errorf("%s-%s is not a supported platform", os, arch)
 }
 
-func getBinaryPathInDownload(dir, url string) string {
-	_, f := filepath.Split(url)
+// getBinaryPathInDownload returns the path of the syncthing binary inside the archive downloaded from url
+func getBinaryPathInDownload(url string) string {
+	f := path.Base(url)
 	f = strings.TrimSuffix(f, ".tar.gz")
 	f = strings.TrimSuffix(f, ".zip")
-	return filepath.Join(dir, f, getBinaryName())
+	// Don't use filepath.Join here: paths inside zip and tar.gz files always use "/", also on Windows.
+	// With filepath.Join, the binary isn't found in the archive on Windows
+	return path.Join(f, getBinaryName())
 }
