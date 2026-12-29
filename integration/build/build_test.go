@@ -69,6 +69,30 @@ services:
 RUN --mount=type=secret,id=mysecret cat /run/secrets/mysecret
 RUN --mount=type=secret,id=mysecret,dst=/other cat /other`
 
+	// The first stage writes a marker into cache mounts that only BuildKit's parser finds: a
+	// lower-case run, a continuation line, dst= relative to WORKDIR and a uid the CLI can't
+	// resolve. The second stage mounts each folder with BuildKit's default id, the folder itself,
+	// and fails if the marker is there: the mount would have kept that id. BuildKit leaves
+	// explicit cache ids out of a step's cache key, so the check echoes the name to run in every
+	// build. The header comment before "# check=" makes it a comment of the first instruction,
+	// not a directive.
+	dockerfileContentCacheMounts = `# Cache mounts that need an id
+# check=skip=all
+FROM alpine AS write
+ARG CACHE_DIR=/%[1]s
+WORKDIR /%[1]s-workdir
+run --mount=type=tmpfs,target=/tmp \
+    --mount=type=cache,target=${CACHE_DIR} \
+    --mount=type=cache,dst=%[1]s,uid=${UID:-1000} \
+    touch ${CACHE_DIR}/marker %[1]s/marker /done
+
+FROM alpine
+COPY --from=write /done /done
+RUN --mount=type=cache,id=/%[1]s,target=/default-id \
+    --mount=type=cache,id=%[1]s,uid=1000,target=/default-relative-id \
+    test ! -e /default-id/marker && test ! -e /default-relative-id/marker && echo %[1]s
+`
+
 	secretFile             = "mysecret.txt"
 	secretFileContent      = "secret"
 	manifestContentSecrets = `
@@ -394,6 +418,42 @@ func TestBuildCommandV2Secrets(t *testing.T) {
 	require.NoError(t, commands.RunOktetoDeleteNamespace(oktetoPath, namespaceOpts))
 }
 
+// TestBuildCacheMountsGetTheirOwnID tests the following scenario:
+// - building a Dockerfile whose cache mounts only BuildKit's parser finds
+// - the CLI gives them an id, so they don't use BuildKit's default id, their folder
+func TestBuildCacheMountsGetTheirOwnID(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+
+	oktetoPath, err := integration.GetOktetoPath()
+	require.NoError(t, err)
+
+	testNamespace := integration.GetTestNamespace(t.Name())
+	// The namespace name is unique per run, so no earlier build left a marker in these caches
+	require.NoError(t, createDockerfileWithCacheMounts(dir, testNamespace))
+	namespaceOpts := &commands.NamespaceOptions{
+		Namespace:  testNamespace,
+		OktetoHome: dir,
+		Token:      token,
+	}
+	require.NoError(t, commands.RunOktetoCreateNamespace(oktetoPath, namespaceOpts))
+
+	expectedImage := fmt.Sprintf("%s/%s/cache-mounts:okteto", okteto.GetContext().Registry, testNamespace)
+	require.False(t, isImageBuilt(expectedImage))
+
+	options := &commands.BuildOptions{
+		Workdir:      dir,
+		ManifestPath: filepath.Join(dir, dockerfileName),
+		Tag:          "okteto.dev/cache-mounts:okteto",
+		Namespace:    testNamespace,
+		Token:        token,
+		OktetoHome:   dir,
+	}
+	require.NoError(t, commands.RunOktetoBuild(oktetoPath, options))
+	require.True(t, isImageBuilt(expectedImage))
+	require.NoError(t, commands.RunOktetoDeleteNamespace(oktetoPath, namespaceOpts))
+}
+
 func createDockerfile(dir string) error {
 	dockerfilePath := filepath.Join(dir, dockerfileName)
 	dockerfileContent := []byte(dockerfileContent)
@@ -410,6 +470,12 @@ func createDockerfileWithSecretMount(dir string) error {
 		return err
 	}
 	return nil
+}
+
+func createDockerfileWithCacheMounts(dir, cacheName string) error {
+	dockerfilePath := filepath.Join(dir, dockerfileName)
+	dockerfileContent := []byte(fmt.Sprintf(dockerfileContentCacheMounts, cacheName))
+	return os.WriteFile(dockerfilePath, dockerfileContent, 0600)
 }
 
 func createSecretFile(dir string) error {

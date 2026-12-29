@@ -15,17 +15,22 @@ package build
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
+	"slices"
 	"strings"
+	"unicode"
 
+	"github.com/moby/buildkit/frontend/dockerfile/instructions"
+	"github.com/moby/buildkit/frontend/dockerfile/parser"
 	"github.com/okteto/okteto/pkg/config"
 	"github.com/okteto/okteto/pkg/constants"
+	oktetoLog "github.com/okteto/okteto/pkg/log"
 	"github.com/okteto/okteto/pkg/registry"
 )
 
@@ -33,12 +38,7 @@ const (
 	tmpFilePrefix = "buildkit-"
 )
 
-var (
-	cacheMountRegex = regexp.MustCompile(`^RUN.*--mount=.*type=cache`)
-	mountRegex      = regexp.MustCompile(`--mount=([^[:space:]]+)`)
-	targetRegex     = regexp.MustCompile(`target=([^,\s]+)`)
-	hasIDParamRegex = regexp.MustCompile(`\bid=.*`)
-)
+var mountFlag = []byte("--mount=")
 
 type opener interface {
 	Open(file string) (io.ReadWriteCloser, error)
@@ -71,10 +71,12 @@ type DockerfileTranslator struct {
 	tmpFileCreator tmpFileCreator
 	tmpFolder      string
 	tmpFileName    string
-	translators    []translator
+	// fileTranslators rewrite the whole Dockerfile, before the line translators run
+	fileTranslators []fileTranslator
+	translators     []translator
 }
 
-func newDockerfileTranslator(okCtx OktetoContextInterface, repoURL, dockerfilePath, target string) (*DockerfileTranslator, error) {
+func newDockerfileTranslator(okCtx OktetoContextInterface, repoURL, dockerfilePath, target string, buildArgs []string) (*DockerfileTranslator, error) {
 	dockerfileTmpFolder := filepath.Join(config.GetOktetoHome(), ".dockerfile")
 	if err := os.MkdirAll(dockerfileTmpFolder, 0700); err != nil {
 		return nil, fmt.Errorf("failed to create %s: %w", dockerfileTmpFolder, err)
@@ -84,9 +86,11 @@ func newDockerfileTranslator(okCtx OktetoContextInterface, repoURL, dockerfilePa
 		opener:         fileOpener{},
 		tmpFileCreator: osTmpFileCreator{},
 		tmpFolder:      dockerfileTmpFolder,
+		fileTranslators: []fileTranslator{
+			newCacheMountTranslator(repoURL, dockerfilePath, target, buildArgs),
+		},
 		translators: []translator{
 			newRegistryTranslator(okCtx),
-			newCacheMountTranslator(repoURL, dockerfilePath, target),
 		},
 	}, nil
 }
@@ -97,6 +101,14 @@ func (dt *DockerfileTranslator) translate(filename string) error {
 		return err
 	}
 	defer readerFile.Close()
+
+	dockerfile, err := io.ReadAll(readerFile)
+	if err != nil {
+		return err
+	}
+	for _, ft := range dt.fileTranslators {
+		dockerfile = ft.translate(dockerfile)
+	}
 
 	dt.tmpFileName, err = dt.tmpFileCreator.Create(dt.tmpFolder)
 	if err != nil {
@@ -109,7 +121,7 @@ func (dt *DockerfileTranslator) translate(filename string) error {
 	}
 	defer writerFile.Close()
 
-	scanner := bufio.NewScanner(readerFile)
+	scanner := bufio.NewScanner(bytes.NewReader(dockerfile))
 	datawriter := bufio.NewWriter(writerFile)
 	defer datawriter.Flush()
 
@@ -130,6 +142,10 @@ func (dt *DockerfileTranslator) translate(filename string) error {
 		return err
 	}
 	return nil
+}
+
+type fileTranslator interface {
+	translate(dockerfile []byte) []byte
 }
 
 type translator interface {
@@ -173,15 +189,23 @@ type cacheMountTranslator struct {
 	repo           string
 	dockerfilePath string
 	buildTarget    string
+	buildArgs      map[string]string
 	hash           func(repositoryURL, dockerfilePath, buildTarget, cacheTarget string) string
 }
 
-func newCacheMountTranslator(repo, dockerfilePath, target string) cacheMountTranslator {
+func newCacheMountTranslator(repo, dockerfilePath, target string, buildArgs []string) cacheMountTranslator {
+	args := map[string]string{}
+	for _, arg := range buildArgs {
+		if key, value, ok := strings.Cut(arg, "="); ok {
+			args[key] = value
+		}
+	}
 
 	return cacheMountTranslator{
 		repo:           repo,
 		dockerfilePath: dockerfilePath,
 		buildTarget:    target,
+		buildArgs:      args,
 		hash:           generateProjectHash,
 	}
 }
@@ -199,59 +223,77 @@ func generateProjectHash(repositoryURL, dockerfilePath, buildTarget, cacheTarget
 	return hex.EncodeToString(hash)[:12]
 }
 
-func (cmt cacheMountTranslator) translate(line string) string {
-
-	// Check if this RUN command has a cache mount
-	if !cacheMountRegex.MatchString(line) {
-		return line
+// translate adds an id to every cache mount without one. BuildKit's parser finds the mounts,
+// and the id is inserted in the original text, so the rest of the Dockerfile stays as written.
+func (cmt cacheMountTranslator) translate(dockerfile []byte) []byte {
+	parsed, err := parser.Parse(bytes.NewReader(dockerfile))
+	if err != nil {
+		oktetoLog.Infof("cache mounts keep their ids: failed to parse the Dockerfile: %s", err)
+		return dockerfile
 	}
 
-	// Find all --mount= occurrences and process them individually
-	result := line
-
-	// Find all mount definitions
-	matches := mountRegex.FindAllStringSubmatch(result, -1)
-	for _, match := range matches {
-
-		// Check that the mountID has mount and params
-		// Example: --mount=id=test,type=cache,target=...
-		// [0] --mount=id=test,type=cache,target=...
-		// [1] id=test,type=cache,target=...
-		if len(match) < 2 {
+	lines := bytes.SplitAfter(dockerfile, []byte("\n"))
+	stages := newStageResolver(cmt.buildArgs, parsed.EscapeToken)
+	for _, node := range parsed.AST.Children {
+		mounts, err := stages.mounts(node)
+		if err != nil {
+			oktetoLog.Infof("cache mounts in line %d keep their ids: %s", node.StartLine, err)
 			continue
 		}
 
-		fullMount := match[0]   // --mount=type=cache,target=...
-		mountParams := match[1] // type=cache,target=...
-
-		// Check if this is a cache mount
-		// Example: type=cache,target=... => true
-		// Example: type=secret => false
-		if !strings.Contains(mountParams, "type=cache") {
+		ids := make([]string, len(mounts))
+		for i, m := range mounts {
+			if m.Type == instructions.MountTypeCache && m.CacheID == "" {
+				ids[i] = cmt.hash(cmt.repo, cmt.dockerfilePath, cmt.buildTarget, m.Target)
+			}
+		}
+		if !slices.ContainsFunc(ids, func(id string) bool { return id != "" }) {
 			continue
 		}
+		if !insertMountIDs(lines[node.StartLine-1:node.EndLine], ids) {
+			oktetoLog.Infof("cache mounts in line %d keep their ids: their --mount flags are not where the parser found them", node.StartLine)
+		}
+	}
+	return bytes.Join(lines, nil)
+}
 
-		// Check if it already has an id
-		// Example: id=test,type=cache,target=... => true
-		// Example: type=cache,target=... => false
-		// Example: uid=101,gid=101,type=cache,target=... => false
-		if hasIDParamRegex.MatchString(mountParams) {
+// insertMountIDs inserts "id=<id>," after the i-th "--mount=" of the instruction's lines, for
+// every non-empty ids[i]. Flags come before the command and its heredocs, so the first
+// "--mount=" found are the flags. Comment lines inside the instruction are skipped, as the
+// parser does. It changes nothing and returns false if it finds fewer flags than ids.
+func insertMountIDs(lines [][]byte, ids []string) bool {
+	type position struct{ line, col int }
+	flags := make([]position, 0, len(ids))
+	for i := 0; i < len(lines) && len(flags) < len(ids); i++ {
+		if i > 0 && isCommentLine(lines[i]) {
 			continue
 		}
-
-		// Extract target from this specific mount
-		target := ""
-		if targetMatch := targetRegex.FindStringSubmatch(mountParams); len(targetMatch) > 1 {
-			target = targetMatch[1]
+		col := 0
+		for len(flags) < len(ids) {
+			found := bytes.Index(lines[i][col:], mountFlag)
+			if found < 0 {
+				break
+			}
+			col += found + len(mountFlag)
+			flags = append(flags, position{line: i, col: col})
 		}
-
-		// Generate unique ID for this mount
-		id := cmt.hash(cmt.repo, cmt.dockerfilePath, cmt.buildTarget, target)
-
-		// Replace this specific mount with the one that includes the ID
-		newMount := fmt.Sprintf("--mount=id=%s,%s", id, mountParams)
-		result = strings.Replace(result, fullMount, newMount, 1)
+	}
+	if len(flags) < len(ids) {
+		return false
 	}
 
-	return result
+	// From the last flag back, so the positions of earlier flags on the same line stay valid
+	for i := len(ids) - 1; i >= 0; i-- {
+		if ids[i] == "" {
+			continue
+		}
+		p := flags[i]
+		line := lines[p.line]
+		lines[p.line] = slices.Concat(line[:p.col], []byte("id="+ids[i]+","), line[p.col:])
+	}
+	return true
+}
+
+func isCommentLine(line []byte) bool {
+	return bytes.HasPrefix(bytes.TrimLeftFunc(line, unicode.IsSpace), []byte("#"))
 }
