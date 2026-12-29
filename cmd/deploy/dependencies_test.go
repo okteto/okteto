@@ -27,6 +27,7 @@ import (
 	"github.com/okteto/okteto/pkg/env"
 	oktetoErrors "github.com/okteto/okteto/pkg/errors"
 	oktetoLog "github.com/okteto/okteto/pkg/log"
+	"github.com/okteto/okteto/pkg/model"
 	"github.com/okteto/okteto/pkg/validator"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -381,6 +382,39 @@ func TestPipelineDependencyRunnerOptions(t *testing.T) {
 	require.Equal(t, "parent-id", backend.ParentWorkflowID)
 	require.Equal(t, 5*time.Minute, backend.Timeout)
 	require.Contains(t, backend.Variables, "OKTETO_ORIGIN=okteto-deploy")
+	require.NotContains(t, backend.Variables, "OKTETO_DIVERT=false")
+}
+
+// The dependencies of a deploy with --divert=false ignore the divert configuration of their manifests too, whatever
+// their variables in the manifest say
+func TestPipelineDependencyRunnerWithNoDivert(t *testing.T) {
+	section := deps.ManifestSection{
+		"backend": &deps.Dependency{
+			Repository: "https://github.com/okteto/backend",
+			Variables:  env.Environment{{Name: constants.OktetoDivertEnvVar, Value: "true"}},
+		},
+	}
+	deployer := &capturingPipelineDeployer{}
+	runner := newTestDependencyRunner(deployer, noDependencyEnvVars, section, &Options{NoDivert: true})
+
+	runAllDependencies(t, runner, section)
+
+	variables := deployer.captured["backend"].Variables
+	require.Contains(t, variables, "OKTETO_DIVERT=false")
+	require.NotContains(t, variables, "OKTETO_DIVERT=true")
+
+	// The deploy of the dependency gets them with --var, and it ignores its divert configuration
+	require.NoError(t, validateAndSet(variables, func(key, value string) error {
+		t.Setenv(key, value)
+		return nil
+	}))
+	opts := &Options{Manifest: &model.Manifest{Deploy: &model.DeployInfo{Divert: &model.DivertDeploy{
+		Driver:   constants.OktetoDivertGatewayAPIDriver,
+		Services: []model.DivertService{{Name: "api", Namespace: "staging"}},
+	}}}}
+	require.NoError(t, setDivert(opts))
+	require.Nil(t, opts.Manifest.Deploy.Divert)
+	require.True(t, opts.NoDivert)
 }
 
 func TestPipelineDependencyRunnerOnlySchedulesTheDependenciesNothingNeeds(t *testing.T) {

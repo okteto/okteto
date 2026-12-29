@@ -35,7 +35,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
-	istioNetworkingV1beta1 "istio.io/api/networking/v1beta1"
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -65,8 +64,7 @@ var fakeManifest = &model.Manifest{
 var fakeManifestWithDivert = &model.Manifest{
 	Deploy: &model.DeployInfo{
 		Divert: &model.DivertDeploy{
-			Namespace: "test",
-			Driver:    "test-driver",
+			Driver: "test-driver",
 		},
 	},
 }
@@ -156,8 +154,13 @@ func (fd *fakeDivertDriver) UpdatePod(spec v1.PodSpec) v1.PodSpec {
 
 }
 
-func (fd *fakeDivertDriver) UpdateVirtualService(vs *istioNetworkingV1beta1.VirtualService) {
-	fd.Called(vs)
+func (fd *fakeDivertDriver) UpdateVirtualServiceRoutes(name, namespace string, routes []interface{}) (bool, error) {
+	args := fd.Called(name, namespace, routes)
+	return args.Bool(0), args.Error(1)
+}
+
+func (fd *fakeDivertDriver) UpdateHTTPRoute(namespace string, route metav1.Object) {
+	fd.Called(namespace, route)
 }
 
 type fakePipelineDestroyer struct {
@@ -282,7 +285,7 @@ func TestDestroyWithErrorDestroyingDivert(t *testing.T) {
 		nsDestroyer:       destroyer,
 		secrets:           &fakeSecretHandler{},
 		k8sClientProvider: k8sClientProvider,
-		getDivertDriver: func(_ *model.DivertDeploy, _, _ string, _ kubernetes.Interface, _ *io.Controller) (divert.Driver, error) {
+		getDivertDriver: func(_ *model.DivertDeploy, _, _ string, _ kubernetes.Interface) (divert.Driver, error) {
 			return nil, assert.AnError
 		},
 		buildCtrlProvider: fakeBuildCtrlProvider{
@@ -720,7 +723,7 @@ func TestDestroyDivertWithErrorCreatingDivertDriver(t *testing.T) {
 
 	dc := &destroyCommand{
 		k8sClientProvider: k8sClientProvider,
-		getDivertDriver: func(_ *model.DivertDeploy, _, _ string, _ kubernetes.Interface, _ *io.Controller) (divert.Driver, error) {
+		getDivertDriver: func(_ *model.DivertDeploy, _, _ string, _ kubernetes.Interface) (divert.Driver, error) {
 			return nil, assert.AnError
 		},
 	}
@@ -738,7 +741,7 @@ func TestDestroyDivertWithoutError(t *testing.T) {
 	divertDriver := &fakeDivertDriver{}
 	dc := &destroyCommand{
 		k8sClientProvider: k8sClientProvider,
-		getDivertDriver: func(_ *model.DivertDeploy, _, _ string, _ kubernetes.Interface, _ *io.Controller) (divert.Driver, error) {
+		getDivertDriver: func(_ *model.DivertDeploy, _, _ string, _ kubernetes.Interface) (divert.Driver, error) {
 			return divertDriver, nil
 		},
 	}
@@ -1123,7 +1126,8 @@ func TestHasDivert(t *testing.T) {
 			manifest: &model.Manifest{
 				Deploy: &model.DeployInfo{
 					Divert: &model.DivertDeploy{
-						Namespace: "test-namespace",
+						Driver:   constants.OktetoDivertGatewayAPIDriver,
+						Services: []model.DivertService{{Name: "api", Namespace: "test-namespace"}},
 					},
 				},
 			},
@@ -1135,7 +1139,8 @@ func TestHasDivert(t *testing.T) {
 			manifest: &model.Manifest{
 				Deploy: &model.DeployInfo{
 					Divert: &model.DivertDeploy{
-						Namespace: "test-namespace",
+						Driver:   constants.OktetoDivertGatewayAPIDriver,
+						Services: []model.DivertService{{Name: "api", Namespace: "test-namespace"}},
 					},
 				},
 			},

@@ -194,7 +194,9 @@ deploy:
     - okteto deploy -f mongodb-compose.yml
     - helm upgrade --install rentals chart --set image=${OKTETO_BUILD_RENTALS_IMAGE}
   divert:
-    namespace: staging
+    services:
+      - name: rentals
+        namespace: staging
 
 dev:
   rentals:

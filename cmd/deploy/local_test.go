@@ -54,8 +54,7 @@ func TestDeploy(t *testing.T) {
 					},
 				},
 				Divert: &model.DivertDeploy{
-					Namespace: "ns",
-					Driver:    "test driver",
+					Driver: "test driver",
 				},
 			},
 			ManifestPath: "path to manifest",
@@ -93,8 +92,7 @@ func TestDeploy(t *testing.T) {
 				},
 			},
 			Divert: &model.DivertDeploy{
-				Namespace: "ns",
-				Driver:    "test driver",
+				Driver: "test driver",
 			},
 			External: externalresource.Section{
 				"db": {

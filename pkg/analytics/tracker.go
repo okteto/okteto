@@ -17,15 +17,17 @@ package analytics
 // the product events plus imageBuild, Deploy and Up through the non-blocking
 // events client.
 type Tracker struct {
-	trackFn func(event string, success bool, props map[string]any)
-	events  *productEventClient
+	trackFn  func(event string, success bool, props map[string]any)
+	events   *productEventClient
+	feedback *feedbackSender
 }
 
 // NewAnalyticsTracker creates a Tracker that sends events to Mixpanel.
 func NewAnalyticsTracker() *Tracker {
 	return &Tracker{
-		trackFn: track,
-		events:  newProductEventClient(),
+		trackFn:  track,
+		events:   newProductEventClient(),
+		feedback: newFeedbackSender(),
 	}
 }
 
