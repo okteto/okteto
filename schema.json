@@ -163,9 +163,23 @@
                   ],
                   "description": "The backend for divert. Supported values are 'gateway-api' (default) and 'istio'"
                 },
-                "namespace": {
-                  "type": "string",
-                  "description": "Namespace of the divert"
+                "services": {
+                  "items": {
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "description": "Name of the service"
+                      },
+                      "namespace": {
+                        "type": "string",
+                        "description": "Namespace of the service"
+                      }
+                    },
+                    "additionalProperties": false,
+                    "type": "object"
+                  },
+                  "type": "array",
+                  "description": "List of services to divert: the traffic for them that carries the divert header goes to the service with the same name in the developer namespace. Only for the 'gateway-api' driver"
                 },
                 "virtualServices": {
                   "items": {
@@ -199,16 +213,20 @@
                         "type": "string",
                         "description": "Name of the virtual service"
                       },
+                      "httpRoute": {
+                        "type": "string",
+                        "description": "Name of the HTTPRoute whose host is diverted. Only for the 'gateway-api' driver"
+                      },
                       "namespace": {
                         "type": "string",
-                        "description": "Namespace of the virtual service"
+                        "description": "Namespace of the virtual service or the HTTPRoute"
                       }
                     },
                     "additionalProperties": false,
                     "type": "object"
                   },
                   "type": "array",
-                  "description": "List of hosts to divert in the developer namespace"
+                  "description": "List of hosts of the shared namespace that get their own endpoint in the developer namespace, which adds the divert key to every request"
                 }
               },
               "additionalProperties": false,

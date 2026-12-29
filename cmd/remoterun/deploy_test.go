@@ -66,8 +66,7 @@ func TestRun(t *testing.T) {
 				},
 			},
 			Divert: &model.DivertDeploy{
-				Driver:    "test driver",
-				Namespace: "ns",
+				Driver: "test driver",
 			},
 		},
 	}

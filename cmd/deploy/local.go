@@ -57,6 +57,7 @@ func (ld *localDeployer) Deploy(ctx context.Context, deployOptions *Options) err
 			Commands: deployOptions.Manifest.Deploy.Commands,
 			Divert:   deployOptions.Manifest.Deploy.Divert,
 			External: deployOptions.Manifest.External,
+			NoDivert: deployOptions.NoDivert,
 		},
 	}
 

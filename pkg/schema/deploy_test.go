@@ -148,7 +148,40 @@ deploy:
     - helm upgrade --install movies chart
   divert:
     driver: gateway-api
+    services:
+      - name: api
+        namespace: staging
+    hosts:
+      - httpRoute: frontend
+        namespace: staging`,
+		},
+		{
+			name: "deploy with the default divert driver",
+			manifest: `
+deploy:
+  divert:
+    services:
+      - name: api
+        namespace: staging`,
+		},
+		{
+			name: "divert namespace is not supported",
+			manifest: `
+deploy:
+  divert:
     namespace: staging`,
+			expectErr: true,
+		},
+		{
+			name: "divert service with additional properties",
+			manifest: `
+deploy:
+  divert:
+    services:
+      - name: api
+        namespace: staging
+        port: 8080`,
+			expectErr: true,
 		},
 		{
 			name: "invalid divert driver",

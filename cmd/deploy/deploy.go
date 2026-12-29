@@ -96,8 +96,12 @@ type Options struct {
 	RunWithoutBash        bool
 	RunInRemote           bool
 	RunInRemoteSet        bool
+	NoDivert              bool
 	Wait                  bool
 	ShowCTA               bool
+
+	// inheritedDivert is true when the divert configuration of the manifest comes from the deploy that runs this one
+	inheritedDivert bool
 
 	// CatalogSecretVariables are the catalog secret variables of the development environment. They are read from the
 	// env before any variable is loaded
@@ -197,15 +201,18 @@ type DivertDeployer interface {
 	Deploy(ctx context.Context) error
 }
 
-type getDivertDeployer func(divert *model.DivertDeploy, name, namespace string, c kubernetes.Interface, ioCtrl *io.Controller) (DivertDeployer, error)
+type getDivertDeployer func(divert *model.DivertDeploy, name, namespace string, c kubernetes.Interface) (DivertDeployer, error)
 
-func newDivertDeployer(d *model.DivertDeploy, name, namespace string, c kubernetes.Interface, ioCtrl *io.Controller) (DivertDeployer, error) {
-	return divert.New(d, name, namespace, c, ioCtrl)
+func newDivertDeployer(d *model.DivertDeploy, name, namespace string, c kubernetes.Interface) (DivertDeployer, error) {
+	return divert.New(d, name, namespace, c)
 }
 
 // Deploy deploys the okteto manifest
 func Deploy(ctx context.Context, at AnalyticsTrackerInterface, insightsTracker buildDeployTrackerInterface, ioCtrl *io.Controller, k8sLogger *io.K8sLogger) *cobra.Command {
 	options := &Options{}
+	// The flag is positive, but the option is negative so that the deploys that other commands run, which don't set
+	// it, divert by default
+	divert := true
 	cmd := &cobra.Command{
 		Use:   "deploy",
 		Short: "Deploy your Development Environment by running the commands specified in the 'deploy' section of your Okteto Manifest",
@@ -222,6 +229,7 @@ $ okteto deploy --no-build=true`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			// check if remote flag is used by the user
 			options.RunInRemoteSet = cmd.Flag("remote").Changed
+			options.NoDivert = !divert
 			// validate cmd options
 			if options.Dependencies && !okteto.IsOkteto() {
 				return fmt.Errorf("'dependencies' is only supported in contexts that have Okteto installed")
@@ -342,6 +350,7 @@ $ okteto deploy --no-build=true`,
 	cmd.Flags().BoolVarP(&options.Dependencies, "dependencies", "", false, "force deployment of repositories in the 'dependencies' section")
 	cmd.Flags().BoolVarP(&options.RunWithoutBash, "no-bash", "", false, "execute the command using the container's default shell instead of bash")
 	cmd.Flags().BoolVarP(&options.RunInRemote, "remote", "", false, "run the deploy commands using Remote Execution")
+	cmd.Flags().BoolVarP(&divert, "divert", "", true, "apply the 'divert' section of the Okteto Manifest, also in the okteto deploys of its commands and in its dependencies. The section is also ignored if the OKTETO_DIVERT variable is false, whatever the value of this flag. Ignoring it does not remove the divert resources of a previous deploy")
 
 	cmd.Flags().BoolVarP(&options.Wait, "wait", "w", false, "wait until the deployment finishes and pods are healthy")
 	cmd.Flags().DurationVarP(&options.Timeout, "timeout", "t", getDefaultTimeout(), "the maximum time to wait for each dependency and, when using --wait, for the resources of the deployment to be healthy")
@@ -381,6 +390,9 @@ func (dc *Command) Run(ctx context.Context, deployOptions *Options) error {
 	}
 	deployOptions.Manifest = manifest
 	oktetoLog.Debug("found okteto manifest")
+	if err := setDivert(deployOptions); err != nil {
+		return err
+	}
 	dc.PipelineType = deployOptions.Manifest.Type
 
 	if deployOptions.Manifest.Deploy == nil && !deployOptions.Manifest.HasDependencies() {
@@ -690,11 +702,12 @@ func (dc *Command) deploy(ctx context.Context, deployOptions *Options, cwd strin
 		oktetoLog.SetStage("")
 	}
 
-	if deployOptions.Manifest.Deploy.Divert != nil && deployOptions.Manifest.Deploy.Divert.Namespace != okteto.GetContext().Namespace {
+	// An inherited divert is already deployed by the deploy that runs this one
+	if deployOptions.Manifest.Deploy.Divert != nil && !deployOptions.inheritedDivert && deployOptions.Manifest.Deploy.Divert.IsDivertedFrom(okteto.GetContext().Namespace) {
 		stage := "Deploy Divert"
 		oktetoLog.SetStage(stage)
 		oktetoLog.Information("Running stage '%s'", stage)
-		driver, err := dc.DivertDeployerGetter(deployOptions.Manifest.Deploy.Divert, deployOptions.Name, deployOptions.Namespace, c, dc.IoCtrl)
+		driver, err := dc.DivertDeployerGetter(deployOptions.Manifest.Deploy.Divert, deployOptions.Name, deployOptions.Namespace, c)
 		if err != nil {
 			return err
 		}
@@ -861,6 +874,50 @@ func resolveIsRedeploy(ctx context.Context, name, namespace string, c kubernetes
 		return env.LoadBoolean(constants.OktetoIsRedeployEnvVar)
 	}
 	return pipeline.IsDeployed(ctx, name, namespace, c)
+}
+
+// setDivert leaves the manifest with the divert configuration to deploy: none with --divert=false, given to this deploy
+// or to the deploy that runs this one, its own or, if it has none, the one of the deploy that runs this one
+func setDivert(deployOptions *Options) error {
+	if !env.LoadBooleanOrDefault(constants.OktetoDivertEnvVar, true) {
+		deployOptions.NoDivert = true
+	}
+	if !deployOptions.NoDivert {
+		return inheritDivert(deployOptions)
+	}
+	if deployOptions.Manifest.Deploy != nil && deployOptions.Manifest.Deploy.Divert != nil {
+		oktetoLog.Infof("ignoring the divert section of the manifest")
+		deployOptions.Manifest.Deploy.Divert = nil
+	}
+	return nil
+}
+
+// inheritDivert sets, on a manifest without divert configuration, the one of the deploy that runs this deploy in its
+// commands, if any, and if both deploy to the same namespace. The resources this deploy creates are then modified for
+// divert as the ones of that deploy are, which lets a manifest with only the divert configuration deploy the manifest
+// of the application. In another namespace, the inherited divert is ignored: no Divert resources are created for it
+func inheritDivert(deployOptions *Options) error {
+	if !env.LoadBoolean(constants.OktetoWithinDeployCommandContextEnvVar) {
+		return nil
+	}
+	if deployOptions.Manifest.Deploy == nil || deployOptions.Manifest.Deploy.Divert != nil {
+		return nil
+	}
+	inherited, namespace, err := model.GetInheritedDivert()
+	if err != nil {
+		return err
+	}
+	if inherited == nil {
+		return nil
+	}
+	if current := okteto.GetContext().Namespace; namespace != current {
+		oktetoLog.Infof("ignoring the divert configuration of the deploy running this one: it deploys to namespace '%s', not '%s'", namespace, current)
+		return nil
+	}
+	oktetoLog.Infof("inheriting the divert configuration of the deploy running this one")
+	deployOptions.Manifest.Deploy.Divert = inherited
+	deployOptions.inheritedDivert = true
+	return nil
 }
 
 // deployDependencies deploys the dependencies of the manifest following their depends_on graph, and prints their
@@ -1042,7 +1099,7 @@ func (dc *Command) deployStack(ctx context.Context, opts *Options) error {
 
 	divertDriver := divert.NewNoop()
 	if opts.Manifest.Deploy.Divert != nil {
-		divertDriver, err = divert.New(opts.Manifest.Deploy.Divert, opts.Manifest.Name, okteto.GetContext().Namespace, c, dc.IoCtrl)
+		divertDriver, err = divert.New(opts.Manifest.Deploy.Divert, opts.Manifest.Name, okteto.GetContext().Namespace, c)
 		if err != nil {
 			return err
 		}
@@ -1068,7 +1125,7 @@ func (dc *Command) deployStack(ctx context.Context, opts *Options) error {
 		if err != nil {
 			return fmt.Errorf("error creating httproute client: %w", err)
 		}
-		endpointDeployer = stack.NewHTTPRouteDeployer(httpRouteClient, composeSectionInfo.Stack.Name, composeSectionInfo.Stack.Namespace, clusterMetadata)
+		endpointDeployer = stack.NewHTTPRouteDeployer(httpRouteClient, composeSectionInfo.Stack.Name, composeSectionInfo.Stack.Namespace, clusterMetadata, divertDriver)
 	} else {
 		// Create Ingress deployer
 		ingressClient, err := ingresses.GetClient(c)

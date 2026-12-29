@@ -77,9 +77,23 @@ func (deploy) JSONSchema() *jsonschema.Schema {
 		Type:        &jsonschema.Type{Types: []string{"string"}},
 		Description: "Name of the virtual service",
 	})
+	hostProps.Set("httpRoute", &jsonschema.Schema{
+		Type:        &jsonschema.Type{Types: []string{"string"}},
+		Description: "Name of the HTTPRoute whose host is diverted. Only for the 'gateway-api' driver",
+	})
 	hostProps.Set("namespace", &jsonschema.Schema{
 		Type:        &jsonschema.Type{Types: []string{"string"}},
-		Description: "Namespace of the virtual service",
+		Description: "Namespace of the virtual service or the HTTPRoute",
+	})
+
+	divertServiceProps := jsonschema.NewProperties()
+	divertServiceProps.Set("name", &jsonschema.Schema{
+		Type:        &jsonschema.Type{Types: []string{"string"}},
+		Description: "Name of the service",
+	})
+	divertServiceProps.Set("namespace", &jsonschema.Schema{
+		Type:        &jsonschema.Type{Types: []string{"string"}},
+		Description: "Namespace of the service",
 	})
 
 	divertProps := jsonschema.NewProperties()
@@ -88,9 +102,14 @@ func (deploy) JSONSchema() *jsonschema.Schema {
 		Enum:        []interface{}{"gateway-api", "istio"},
 		Description: "The backend for divert. Supported values are 'gateway-api' (default) and 'istio'",
 	})
-	divertProps.Set("namespace", &jsonschema.Schema{
-		Type:        &jsonschema.Type{Types: []string{"string"}},
-		Description: "Namespace of the divert",
+	divertProps.Set("services", &jsonschema.Schema{
+		Type:        &jsonschema.Type{Types: []string{"array"}},
+		Description: "List of services to divert: the traffic for them that carries the divert header goes to the service with the same name in the developer namespace. Only for the 'gateway-api' driver",
+		Items: &jsonschema.Schema{
+			Type:                 &jsonschema.Type{Types: []string{"object"}},
+			Properties:           divertServiceProps,
+			AdditionalProperties: jsonschema.FalseSchema,
+		},
 	})
 	divertProps.Set("virtualServices", &jsonschema.Schema{
 		Type:        &jsonschema.Type{Types: []string{"array"}},
@@ -103,7 +122,7 @@ func (deploy) JSONSchema() *jsonschema.Schema {
 	})
 	divertProps.Set("hosts", &jsonschema.Schema{
 		Type:        &jsonschema.Type{Types: []string{"array"}},
-		Description: "List of hosts to divert in the developer namespace",
+		Description: "List of hosts of the shared namespace that get their own endpoint in the developer namespace, which adds the divert key to every request",
 		Items: &jsonschema.Schema{
 			Type:                 &jsonschema.Type{Types: []string{"object"}},
 			Properties:           hostProps,

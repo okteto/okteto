@@ -161,6 +161,7 @@ func main() {
 	fs := afero.NewOsFs()
 
 	root.AddCommand(cmd.Analytics())
+	root.AddCommand(cmd.Feedback(at))
 	root.AddCommand(cmd.Version())
 
 	root.AddCommand(contextCMD.Context())

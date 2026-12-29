@@ -155,7 +155,8 @@ var fakeManifest = &model.Manifest{
 			},
 		},
 		Divert: &model.DivertDeploy{
-			Namespace: "staging",
+			Driver:   constants.OktetoDivertGatewayAPIDriver,
+			Services: []model.DivertService{{Name: "api", Namespace: "staging"}},
 		},
 	},
 }
@@ -595,7 +596,7 @@ func TestDeployWithoutErrors(t *testing.T) {
 		GetDeployer:       fakeDeployer.Get,
 		Builder:           &fakeV2Builder{},
 		IoCtrl:            io.NewIOController(),
-		DivertDeployerGetter: func(_ *model.DivertDeploy, _, _ string, _ kubernetes.Interface, _ *io.Controller) (DivertDeployer, error) {
+		DivertDeployerGetter: func(_ *model.DivertDeploy, _, _ string, _ kubernetes.Interface) (DivertDeployer, error) {
 			return divert, nil
 		},
 	}
@@ -680,7 +681,7 @@ func TestDeployWithErrorGettingDivertDriver(t *testing.T) {
 		GetDeployer:       fakeDeployer.Get,
 		Builder:           &fakeV2Builder{},
 		IoCtrl:            io.NewIOController(),
-		DivertDeployerGetter: func(_ *model.DivertDeploy, _, _ string, _ kubernetes.Interface, _ *io.Controller) (DivertDeployer, error) {
+		DivertDeployerGetter: func(_ *model.DivertDeploy, _, _ string, _ kubernetes.Interface) (DivertDeployer, error) {
 			return divert, fmt.Errorf("error getting divert driver")
 		},
 	}
@@ -765,7 +766,7 @@ func TestDeployWithErrorDeployingDivertDriver(t *testing.T) {
 		GetDeployer:       fakeDeployer.Get,
 		Builder:           &fakeV2Builder{},
 		IoCtrl:            io.NewIOController(),
-		DivertDeployerGetter: func(_ *model.DivertDeploy, _, _ string, _ kubernetes.Interface, _ *io.Controller) (DivertDeployer, error) {
+		DivertDeployerGetter: func(_ *model.DivertDeploy, _, _ string, _ kubernetes.Interface) (DivertDeployer, error) {
 			return divert, nil
 		},
 	}
@@ -1365,7 +1366,7 @@ func newWorkflowIDTestCommand(t *testing.T) (*Command, *capturingDeployTracker, 
 		GetDeployer:       fakeDeployer.Get,
 		Builder:           &fakeV2Builder{},
 		IoCtrl:            io.NewIOController(),
-		DivertDeployerGetter: func(_ *model.DivertDeploy, _, _ string, _ kubernetes.Interface, _ *io.Controller) (DivertDeployer, error) {
+		DivertDeployerGetter: func(_ *model.DivertDeploy, _, _ string, _ kubernetes.Interface) (DivertDeployer, error) {
 			return divert, nil
 		},
 	}
@@ -2251,4 +2252,301 @@ func TestRunMainDeployFailureEndsTheOutputRightAfterTheCommands(t *testing.T) {
 	lines := outputLines(t, c)
 	require.Contains(t, lines[len(lines)-2], `"stage":"done","message":"EOF"`)
 	require.Contains(t, lines[len(lines)-1], `"level":"error","stage":"done","message":"main exploded"`)
+}
+
+// newInheritedDivertCommand returns a deploy command that reads the given manifest, and counts in divertStages the
+// times it runs the Divert stage
+func newInheritedDivertCommand(manifest *model.Manifest, fakeDeployer *fakeDeployer, divertStages *int) *Command {
+	fakeK8sClientProvider := test.NewFakeK8sProvider()
+	okteto.CurrentStore = &okteto.ContextStore{
+		Contexts: map[string]*okteto.Context{
+			"test": {
+				Namespace: "test",
+				Cfg:       &api.Config{},
+			},
+		},
+		CurrentContext: "test",
+	}
+	fakeDeployer.On("Get", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(fakeDeployer, nil)
+	fakeDeployer.On("Deploy", mock.Anything, mock.Anything).Return(nil)
+
+	return &Command{
+		AnalyticsTracker:  &fakeTracker{},
+		GetManifest:       func(_ string, _ afero.Fs) (*model.Manifest, error) { return manifest, nil },
+		K8sClientProvider: fakeK8sClientProvider,
+		EndpointGetter:    getFakeEndpoint,
+		Fs:                afero.NewMemMapFs(),
+		CfgMapHandler:     newDefaultConfigMapHandler(fakeK8sClientProvider, nil),
+		GetDeployer:       fakeDeployer.Get,
+		Builder:           &fakeV2Builder{},
+		IoCtrl:            io.NewIOController(),
+		DivertDeployerGetter: func(_ *model.DivertDeploy, _, _ string, _ kubernetes.Interface) (DivertDeployer, error) {
+			*divertStages++
+			divert := &fakeDivert{}
+			divert.On("Deploy", mock.Anything).Return(nil)
+			return divert, nil
+		},
+	}
+}
+
+// The deploy that runs this one in its commands already deployed the divert that this one inherits
+func TestDeployWithInheritedDivertSkipsTheDivertStage(t *testing.T) {
+	inherited := &model.DivertDeploy{
+		Driver:   constants.OktetoDivertGatewayAPIDriver,
+		Services: []model.DivertService{{Name: "api", Namespace: "staging"}},
+	}
+	setInheritedDivert(t, inherited)
+	manifest := &model.Manifest{Deploy: &model.DeployInfo{Commands: []model.DeployCommand{{Name: "deploy", Command: "deploy"}}}}
+	fakeDeployer := &fakeDeployer{}
+	divertStages := 0
+	c := newInheritedDivertCommand(manifest, fakeDeployer, &divertStages)
+	opts := &Options{Name: "movies", Namespace: "test", Variables: []string{}}
+
+	err := c.Run(context.Background(), opts)
+
+	require.NoError(t, err)
+	require.Zero(t, divertStages)
+	// Its resources are still deployed with the inherited divert
+	require.Equal(t, inherited, opts.Manifest.Deploy.Divert)
+	fakeDeployer.AssertCalled(t, "Deploy", mock.Anything, opts)
+}
+
+// Without --divert=false in the command, a manifest with its own divert configuration deploys it, also when it is
+// deployed by the commands of another deploy
+func TestDeployWithItsOwnDivertRunsTheDivertStageInsideAnotherDeploy(t *testing.T) {
+	setInheritedDivert(t, &model.DivertDeploy{
+		Driver:   constants.OktetoDivertGatewayAPIDriver,
+		Services: []model.DivertService{{Name: "other", Namespace: "staging"}},
+	})
+	own := &model.DivertDeploy{
+		Driver:   constants.OktetoDivertGatewayAPIDriver,
+		Services: []model.DivertService{{Name: "api", Namespace: "staging"}},
+	}
+	manifest := &model.Manifest{Deploy: &model.DeployInfo{
+		Commands: []model.DeployCommand{{Name: "deploy", Command: "deploy"}},
+		Divert:   own,
+	}}
+	fakeDeployer := &fakeDeployer{}
+	divertStages := 0
+	c := newInheritedDivertCommand(manifest, fakeDeployer, &divertStages)
+	opts := &Options{Name: "movies", Namespace: "test", Variables: []string{}}
+
+	err := c.Run(context.Background(), opts)
+
+	require.NoError(t, err)
+	require.Equal(t, 1, divertStages)
+	require.Equal(t, own, opts.Manifest.Deploy.Divert)
+}
+
+// setInheritedDivert sets the env of a deploy run by the commands of a deploy with the given divert configuration,
+// both in the namespace of the current context, "test"
+func setInheritedDivert(t *testing.T, divert *model.DivertDeploy) {
+	t.Helper()
+
+	setInheritedDivertFromNamespace(t, divert, "test")
+}
+
+// setInheritedDivertFromNamespace sets the env of a deploy, in the namespace "test" of the current context, run by
+// the commands of a deploy in the given namespace with the given divert configuration
+func setInheritedDivertFromNamespace(t *testing.T, divert *model.DivertDeploy, namespace string) {
+	t.Helper()
+
+	originalStore := okteto.CurrentStore
+	t.Cleanup(func() {
+		okteto.CurrentStore = originalStore
+	})
+	okteto.CurrentStore = &okteto.ContextStore{
+		CurrentContext: "test",
+		Contexts:       map[string]*okteto.Context{"test": {Name: "test", Namespace: "test"}},
+	}
+	envVar, err := divert.InheritedEnvVar(namespace)
+	require.NoError(t, err)
+	name, value, _ := strings.Cut(envVar, "=")
+	t.Setenv(name, value)
+	t.Setenv(constants.OktetoWithinDeployCommandContextEnvVar, "true")
+}
+
+func TestInheritDivert(t *testing.T) {
+	inherited := &model.DivertDeploy{
+		Driver:   constants.OktetoDivertGatewayAPIDriver,
+		Services: []model.DivertService{{Name: "api", Namespace: "staging"}},
+	}
+	setInheritedDivert(t, inherited)
+	opts := &Options{Manifest: &model.Manifest{Deploy: &model.DeployInfo{}}}
+
+	err := inheritDivert(opts)
+
+	require.NoError(t, err)
+	require.Equal(t, inherited, opts.Manifest.Deploy.Divert)
+	require.True(t, opts.inheritedDivert)
+}
+
+func TestInheritDivert_ManifestWithDivertKeepsItsOwn(t *testing.T) {
+	setInheritedDivert(t, &model.DivertDeploy{
+		Driver:   constants.OktetoDivertGatewayAPIDriver,
+		Services: []model.DivertService{{Name: "api", Namespace: "staging"}},
+	})
+	own := &model.DivertDeploy{
+		Driver:   constants.OktetoDivertGatewayAPIDriver,
+		Services: []model.DivertService{{Name: "web", Namespace: "qa"}},
+	}
+	opts := &Options{Manifest: &model.Manifest{Deploy: &model.DeployInfo{Divert: own}}}
+
+	err := inheritDivert(opts)
+
+	require.NoError(t, err)
+	require.Same(t, own, opts.Manifest.Deploy.Divert)
+	require.False(t, opts.inheritedDivert)
+}
+
+// A deploy to another namespace, like "okteto deploy -n other", doesn't inherit the divert: the deploy that runs it
+// creates no Divert resources for that namespace
+func TestInheritDivert_AnotherNamespaceDoesNotInherit(t *testing.T) {
+	setInheritedDivertFromNamespace(t, &model.DivertDeploy{
+		Driver:   constants.OktetoDivertGatewayAPIDriver,
+		Services: []model.DivertService{{Name: "api", Namespace: "staging"}},
+	}, "other")
+	opts := &Options{Manifest: &model.Manifest{Deploy: &model.DeployInfo{}}}
+
+	err := inheritDivert(opts)
+
+	require.NoError(t, err)
+	require.Nil(t, opts.Manifest.Deploy.Divert)
+	require.False(t, opts.inheritedDivert)
+}
+
+func TestInheritDivert_NothingToInherit(t *testing.T) {
+	t.Setenv(constants.OktetoWithinDeployCommandContextEnvVar, "true")
+	t.Setenv(constants.OktetoInheritedDivertEnvVar, "")
+	opts := &Options{Manifest: &model.Manifest{Deploy: &model.DeployInfo{}}}
+
+	err := inheritDivert(opts)
+
+	require.NoError(t, err)
+	require.Nil(t, opts.Manifest.Deploy.Divert)
+	require.False(t, opts.inheritedDivert)
+}
+
+// The env var only counts for the deploys run by the commands of another deploy
+func TestInheritDivert_NotWithinADeploy(t *testing.T) {
+	setInheritedDivert(t, &model.DivertDeploy{
+		Driver:   constants.OktetoDivertGatewayAPIDriver,
+		Services: []model.DivertService{{Name: "api", Namespace: "staging"}},
+	})
+	t.Setenv(constants.OktetoWithinDeployCommandContextEnvVar, "")
+	opts := &Options{Manifest: &model.Manifest{Deploy: &model.DeployInfo{}}}
+
+	err := inheritDivert(opts)
+
+	require.NoError(t, err)
+	require.Nil(t, opts.Manifest.Deploy.Divert)
+	require.False(t, opts.inheritedDivert)
+}
+
+func TestInheritDivert_InvalidEnvVar(t *testing.T) {
+	t.Setenv(constants.OktetoWithinDeployCommandContextEnvVar, "true")
+	t.Setenv(constants.OktetoInheritedDivertEnvVar, "not base64!")
+	opts := &Options{Manifest: &model.Manifest{Deploy: &model.DeployInfo{}}}
+
+	err := inheritDivert(opts)
+
+	require.ErrorContains(t, err, constants.OktetoInheritedDivertEnvVar)
+	require.Nil(t, opts.Manifest.Deploy.Divert)
+}
+
+func TestSetDivert_NoDivertIgnoresTheManifestSection(t *testing.T) {
+	opts := &Options{
+		NoDivert: true,
+		Manifest: &model.Manifest{Deploy: &model.DeployInfo{Divert: &model.DivertDeploy{
+			Driver:   constants.OktetoDivertGatewayAPIDriver,
+			Services: []model.DivertService{{Name: "api", Namespace: "staging"}},
+		}}},
+	}
+
+	err := setDivert(opts)
+
+	require.NoError(t, err)
+	require.Nil(t, opts.Manifest.Deploy.Divert)
+	require.False(t, opts.inheritedDivert)
+}
+
+func TestSetDivert_NoDivertDoesNotInherit(t *testing.T) {
+	setInheritedDivert(t, &model.DivertDeploy{
+		Driver:   constants.OktetoDivertGatewayAPIDriver,
+		Services: []model.DivertService{{Name: "api", Namespace: "staging"}},
+	})
+	opts := &Options{NoDivert: true, Manifest: &model.Manifest{Deploy: &model.DeployInfo{}}}
+
+	err := setDivert(opts)
+
+	require.NoError(t, err)
+	require.Nil(t, opts.Manifest.Deploy.Divert)
+	require.False(t, opts.inheritedDivert)
+}
+
+func TestSetDivert_NoDivertWithoutDeploySection(t *testing.T) {
+	opts := &Options{NoDivert: true, Manifest: &model.Manifest{}}
+
+	err := setDivert(opts)
+
+	require.NoError(t, err)
+	require.Nil(t, opts.Manifest.Deploy)
+}
+
+func TestSetDivert_InheritsByDefault(t *testing.T) {
+	inherited := &model.DivertDeploy{
+		Driver:   constants.OktetoDivertGatewayAPIDriver,
+		Services: []model.DivertService{{Name: "api", Namespace: "staging"}},
+	}
+	setInheritedDivert(t, inherited)
+	opts := &Options{Manifest: &model.Manifest{Deploy: &model.DeployInfo{}}}
+
+	err := setDivert(opts)
+
+	require.NoError(t, err)
+	require.Equal(t, inherited, opts.Manifest.Deploy.Divert)
+	require.True(t, opts.inheritedDivert)
+}
+
+// A deploy run by the commands of a deploy with --divert=false doesn't inherit the divert of the deploys above it either
+func TestSetDivert_DivertDisabledByTheDeployThatRunsThisOneDoesNotInherit(t *testing.T) {
+	setInheritedDivert(t, &model.DivertDeploy{
+		Driver:   constants.OktetoDivertGatewayAPIDriver,
+		Services: []model.DivertService{{Name: "api", Namespace: "staging"}},
+	})
+	t.Setenv(constants.OktetoDivertEnvVar, "false")
+	opts := &Options{Manifest: &model.Manifest{Deploy: &model.DeployInfo{}}}
+
+	err := setDivert(opts)
+
+	require.NoError(t, err)
+	require.Nil(t, opts.Manifest.Deploy.Divert)
+	require.True(t, opts.NoDivert)
+	require.False(t, opts.inheritedDivert)
+}
+
+// A deploy run by the commands of a deploy with --divert=false ignores its own divert configuration too
+func TestSetDivert_DivertDisabledByTheDeployThatRunsThisOne(t *testing.T) {
+	t.Setenv(constants.OktetoDivertEnvVar, "false")
+	opts := &Options{
+		Manifest: &model.Manifest{Deploy: &model.DeployInfo{Divert: &model.DivertDeploy{
+			Driver:   constants.OktetoDivertGatewayAPIDriver,
+			Services: []model.DivertService{{Name: "api", Namespace: "staging"}},
+		}}},
+	}
+
+	err := setDivert(opts)
+
+	require.NoError(t, err)
+	require.Nil(t, opts.Manifest.Deploy.Divert)
+	require.True(t, opts.NoDivert)
+}
+
+func TestDeployDivertFlagIsEnabledByDefault(t *testing.T) {
+	cmd := Deploy(context.Background(), nil, nil, nil, nil)
+
+	flag := cmd.Flag("divert")
+	require.NotNil(t, flag)
+	require.Equal(t, "true", flag.DefValue)
+	require.Nil(t, cmd.Flag("no-divert"))
 }

@@ -15,14 +15,16 @@ package virtualservices
 
 import (
 	"github.com/okteto/okteto/pkg/okteto"
-	istioclientset "istio.io/client-go/pkg/clientset/versioned"
+	"k8s.io/client-go/dynamic"
 )
 
-// GetIstioClient returns a client for istio
-func GetIstioClient() (*istioclientset.Clientset, error) {
+// GetClient returns a client for istio virtual services. It is not a typed client: a typed virtual service drops the
+// fields it doesn't know, which are the ones added to Istio after the version of its API that the CLI is built with,
+// so a virtual service that is read and written back with it loses them
+func GetClient() (dynamic.Interface, error) {
 	_, config, err := okteto.NewK8sClientProvider().Provide(okteto.GetContext().Cfg)
 	if err != nil {
 		return nil, err
 	}
-	return istioclientset.NewForConfig(config)
+	return dynamic.NewForConfig(config)
 }

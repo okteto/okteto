@@ -97,6 +97,9 @@ type Entity struct {
 	External externalresource.Section
 	Divert   *model.DivertDeploy
 	Commands []model.DeployCommand
+	// NoDivert is true when the deploy runs with --divert=false, which its commands pass to the okteto deploys
+	// they run
+	NoDivert bool
 }
 
 // IsEmpty checks if the deployable entity is empty
@@ -227,7 +230,7 @@ func (r *DeployRunner) RunDeploy(ctx context.Context, params DeployParameters) e
 
 	r.Proxy.SetName(format.ResourceK8sMetaString(params.Name))
 	if params.Deployable.Divert != nil {
-		driver, err := divert.New(params.Deployable.Divert, params.Name, params.Namespace, c, r.IOCtrl)
+		driver, err := divert.New(params.Deployable.Divert, params.Name, params.Namespace, c)
 		if err != nil {
 			return err
 		}
@@ -246,6 +249,16 @@ func (r *DeployRunner) RunDeploy(ctx context.Context, params DeployParameters) e
 	oktetoLog.AddToBuffer(oktetoLog.InfoLevel, "Deploying '%s'...", params.Name)
 
 	defer r.CleanUp(ctx, nil)
+
+	if !params.Deployable.Divert.IsEmpty() {
+		// The okteto deploys run by the commands in this namespace inherit the divert configuration, if their
+		// manifests have none
+		inheritedDivert, err := params.Deployable.Divert.InheritedEnvVar(okteto.GetContext().Namespace)
+		if err != nil {
+			return err
+		}
+		params.Variables = append(params.Variables, inheritedDivert)
+	}
 
 	// Tokens should be always masked from the logs
 	maskContextTokens()
@@ -272,6 +285,10 @@ func (r *DeployRunner) RunDeploy(ctx context.Context, params DeployParameters) e
 		// Set OKTETO_NAMESPACE=namespace-name env variable, so all the commands run on the same namespace
 		fmt.Sprintf("%s=%s", model.OktetoNamespaceEnvVar, okteto.GetContext().Namespace),
 	)
+	if params.Deployable.NoDivert {
+		// The okteto deploys run by the commands ignore their divert configuration too
+		params.Variables = append(params.Variables, fmt.Sprintf("%s=false", constants.OktetoDivertEnvVar))
+	}
 
 	params.Variables = append(
 		params.Variables,
