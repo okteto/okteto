@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -152,13 +153,17 @@ type DestroyInfo struct {
 
 // DivertDeploy represents information about the deploy divert configuration
 type DivertDeploy struct {
-	Driver               string                 `json:"driver,omitempty" yaml:"driver,omitempty"`
-	Namespace            string                 `json:"namespace,omitempty" yaml:"namespace,omitempty"`
-	DeprecatedService    string                 `json:"service,omitempty" yaml:"service,omitempty"`
-	DeprecatedDeployment string                 `json:"deployment,omitempty" yaml:"deployment,omitempty"`
-	VirtualServices      []DivertVirtualService `json:"virtualServices,omitempty" yaml:"virtualServices,omitempty"`
-	Hosts                []DivertHost           `json:"hosts,omitempty" yaml:"hosts,omitempty"`
-	DeprecatedPort       int                    `json:"port,omitempty" yaml:"port,omitempty"`
+	Driver          string                 `json:"driver,omitempty" yaml:"driver,omitempty"`
+	Services        []DivertService        `json:"services,omitempty" yaml:"services,omitempty"`
+	VirtualServices []DivertVirtualService `json:"virtualServices,omitempty" yaml:"virtualServices,omitempty"`
+	Hosts           []DivertHost           `json:"hosts,omitempty" yaml:"hosts,omitempty"`
+}
+
+// DivertService represents a service of a shared namespace whose traffic is diverted to the service with the same
+// name in the developer namespace. It is used by the gateway-api driver
+type DivertService struct {
+	Name      string `json:"name,omitempty" yaml:"name,omitempty"`
+	Namespace string `json:"namespace,omitempty" yaml:"namespace,omitempty"`
 }
 
 // DivertVirtualService represents a virtual service in a namespace to be diverted
@@ -168,9 +173,11 @@ type DivertVirtualService struct {
 	Routes    []string `json:"routes,omitempty" yaml:"routes,omitempty"`
 }
 
-// DivertHost represents a host from a virtual service in a namespace to be diverted
+// DivertHost represents a host of a shared namespace to be diverted. The host is the one of a virtual service with the
+// istio driver, and the one of an HTTPRoute with the gateway-api driver
 type DivertHost struct {
 	VirtualService string `json:"virtualService,omitempty" yaml:"virtualService,omitempty"`
+	HTTPRoute      string `json:"httpRoute,omitempty" yaml:"httpRoute,omitempty"`
 	Namespace      string `json:"namespace,omitempty" yaml:"namespace,omitempty"`
 }
 
@@ -579,47 +586,125 @@ func (m *Manifest) validateDivert() error {
 		return nil
 	}
 
-	switch m.Deploy.Divert.Driver {
+	return m.Deploy.Divert.Validate()
+}
+
+// Validate checks the divert configuration with the rules of its driver
+func (d *DivertDeploy) Validate() error {
+	switch d.Driver {
 	case constants.OktetoDivertGatewayAPIDriver:
-		if m.Deploy.Divert.Namespace == "" {
-			return fmt.Errorf("the field 'deploy.divert.namespace' is mandatory")
-		}
-		if len(m.Deploy.Divert.VirtualServices) > 0 {
-			return fmt.Errorf("the field 'deploy.divert.virtualServices' is not supported with the gateway-api driver")
-		}
-		if len(m.Deploy.Divert.Hosts) > 0 {
-			return fmt.Errorf("the field 'deploy.divert.hosts' is not supported with the gateway-api driver")
-		}
+		return d.validateGatewayAPI()
 	case constants.OktetoDivertIstioDriver:
-		if m.Deploy.Divert.DeprecatedService != "" {
-			return fmt.Errorf("the field 'deploy.divert.service' is not supported with the istio driver")
-		}
-		if m.Deploy.Divert.Namespace != "" {
-			return fmt.Errorf("the field 'deploy.divert.namespace' is not supported with the istio driver")
-		}
-		if len(m.Deploy.Divert.VirtualServices) == 0 {
-			return fmt.Errorf("the field 'deploy.divert.virtualServices' is mandatory")
-		}
-		for i := range m.Deploy.Divert.VirtualServices {
-			if m.Deploy.Divert.VirtualServices[i].Name == "" {
-				return fmt.Errorf("the field 'deploy.divert.virtualServices[%d].name' is mandatory", i)
-			}
-			if m.Deploy.Divert.VirtualServices[i].Namespace == "" {
-				return fmt.Errorf("the field 'deploy.divert.virtualServices[%d].namespace' is mandatory", i)
-			}
-		}
-		for i := range m.Deploy.Divert.Hosts {
-			if m.Deploy.Divert.Hosts[i].VirtualService == "" {
-				return fmt.Errorf("the field 'deploy.divert.hosts[%d].virtualService' is mandatory", i)
-			}
-			if m.Deploy.Divert.Hosts[i].Namespace == "" {
-				return fmt.Errorf("the field 'deploy.divert.hosts[%d].namespace' is mandatory", i)
-			}
-		}
+		return d.validateIstio()
 	default:
-		return fmt.Errorf("the divert driver '%s' isn't supported", m.Deploy.Divert.Driver)
+		return fmt.Errorf("the divert driver '%s' isn't supported", d.Driver)
+	}
+}
+
+func (d *DivertDeploy) validateGatewayAPI() error {
+	if len(d.VirtualServices) > 0 {
+		return fmt.Errorf("the field 'deploy.divert.virtualServices' is not supported with the gateway-api driver")
+	}
+	if len(d.Services) == 0 && len(d.Hosts) == 0 {
+		return fmt.Errorf("the field 'deploy.divert.services' or the field 'deploy.divert.hosts' is mandatory")
+	}
+	// A service of the developer namespace takes the traffic of the shared service with its name, and the divert
+	// resource of each service is named after it. So a name can only be declared once, whatever its namespace is:
+	// two shared services with the same name would be diverted to the same service. The same goes for the hosts
+	services := map[string]bool{}
+	for i := range d.Services {
+		if d.Services[i].Name == "" {
+			return fmt.Errorf("the field 'deploy.divert.services[%d].name' is mandatory", i)
+		}
+		if d.Services[i].Namespace == "" {
+			return fmt.Errorf("the field 'deploy.divert.services[%d].namespace' is mandatory", i)
+		}
+		if services[d.Services[i].Name] {
+			return fmt.Errorf("the service '%s' is declared more than once in 'deploy.divert.services': the services to divert must have different names, also when they are in different namespaces", d.Services[i].Name)
+		}
+		services[d.Services[i].Name] = true
+	}
+	httpRoutes := map[string]bool{}
+	for i := range d.Hosts {
+		if d.Hosts[i].VirtualService != "" {
+			return fmt.Errorf("the field 'deploy.divert.hosts[%d].virtualService' is not supported with the gateway-api driver", i)
+		}
+		if d.Hosts[i].HTTPRoute == "" {
+			return fmt.Errorf("the field 'deploy.divert.hosts[%d].httpRoute' is mandatory", i)
+		}
+		if d.Hosts[i].Namespace == "" {
+			return fmt.Errorf("the field 'deploy.divert.hosts[%d].namespace' is mandatory", i)
+		}
+		if httpRoutes[d.Hosts[i].HTTPRoute] {
+			return fmt.Errorf("the HTTPRoute '%s' is declared more than once in 'deploy.divert.hosts': the HTTPRoutes to divert must have different names, also when they are in different namespaces", d.Hosts[i].HTTPRoute)
+		}
+		httpRoutes[d.Hosts[i].HTTPRoute] = true
 	}
 	return nil
+}
+
+func (d *DivertDeploy) validateIstio() error {
+	if len(d.Services) > 0 {
+		return fmt.Errorf("the field 'deploy.divert.services' is not supported with the istio driver")
+	}
+	if len(d.VirtualServices) == 0 {
+		return fmt.Errorf("the field 'deploy.divert.virtualServices' is mandatory")
+	}
+	for i := range d.VirtualServices {
+		if d.VirtualServices[i].Name == "" {
+			return fmt.Errorf("the field 'deploy.divert.virtualServices[%d].name' is mandatory", i)
+		}
+		if d.VirtualServices[i].Namespace == "" {
+			return fmt.Errorf("the field 'deploy.divert.virtualServices[%d].namespace' is mandatory", i)
+		}
+	}
+	for i := range d.Hosts {
+		if d.Hosts[i].HTTPRoute != "" {
+			return fmt.Errorf("the field 'deploy.divert.hosts[%d].httpRoute' is not supported with the istio driver", i)
+		}
+		if d.Hosts[i].VirtualService == "" {
+			return fmt.Errorf("the field 'deploy.divert.hosts[%d].virtualService' is mandatory", i)
+		}
+		if d.Hosts[i].Namespace == "" {
+			return fmt.Errorf("the field 'deploy.divert.hosts[%d].namespace' is mandatory", i)
+		}
+	}
+	return nil
+}
+
+// SharedNamespaces returns the namespaces the divert configuration takes traffic from, without duplicates: the ones
+// of its services and then the ones of its hosts, in the order they are declared
+func (d *DivertDeploy) SharedNamespaces() []string {
+	result := []string{}
+	add := func(namespace string) {
+		if namespace == "" || slices.Contains(result, namespace) {
+			return
+		}
+		result = append(result, namespace)
+	}
+	for i := range d.Services {
+		add(d.Services[i].Namespace)
+	}
+	for i := range d.Hosts {
+		add(d.Hosts[i].Namespace)
+	}
+	return result
+}
+
+// IsDivertedFrom returns false when everything the divert configuration diverts is in the given namespace, which
+// happens when the manifest is deployed in the shared namespace itself: there is nothing to divert there. Only the
+// gateway-api driver declares the namespace of what it diverts in its services and hosts
+func (d *DivertDeploy) IsDivertedFrom(namespace string) bool {
+	if d.Driver != constants.OktetoDivertGatewayAPIDriver && d.Driver != constants.OktetoDivertLegacyNginxDriver {
+		return true
+	}
+	shared := d.SharedNamespaces()
+	for i := range shared {
+		if shared[i] != namespace {
+			return true
+		}
+	}
+	return len(shared) == 0
 }
 
 func (m *Manifest) setDefaults() error {
@@ -634,12 +719,22 @@ func (m *Manifest) setDefaults() error {
 			})
 			m.Deploy.Divert.Driver = constants.OktetoDivertGatewayAPIDriver
 		}
-		m.Deploy.Divert.Namespace, err = env.ExpandEnvIfNotEmpty(m.Deploy.Divert.Namespace)
-		if err != nil {
-			return err
+		for i := range m.Deploy.Divert.Services {
+			m.Deploy.Divert.Services[i].Name, err = env.ExpandEnvIfNotEmpty(m.Deploy.Divert.Services[i].Name)
+			if err != nil {
+				return err
+			}
+			m.Deploy.Divert.Services[i].Namespace, err = env.ExpandEnvIfNotEmpty(m.Deploy.Divert.Services[i].Namespace)
+			if err != nil {
+				return err
+			}
 		}
 		for i := range m.Deploy.Divert.Hosts {
 			m.Deploy.Divert.Hosts[i].VirtualService, err = env.ExpandEnvIfNotEmpty(m.Deploy.Divert.Hosts[i].VirtualService)
+			if err != nil {
+				return err
+			}
+			m.Deploy.Divert.Hosts[i].HTTPRoute, err = env.ExpandEnvIfNotEmpty(m.Deploy.Divert.Hosts[i].HTTPRoute)
 			if err != nil {
 				return err
 			}
@@ -1061,10 +1156,7 @@ func (m *Manifest) ValidateForCLIOnly() error {
 func (d *DivertDeploy) IsEmpty() bool {
 	return d == nil ||
 		d.Driver == "" &&
-			d.Namespace == "" &&
+			len(d.Services) == 0 &&
 			len(d.VirtualServices) == 0 &&
-			len(d.Hosts) == 0 &&
-			d.DeprecatedService == "" &&
-			d.DeprecatedDeployment == "" &&
-			d.DeprecatedPort == 0
+			len(d.Hosts) == 0
 }
