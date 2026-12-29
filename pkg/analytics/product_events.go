@@ -43,6 +43,7 @@ const (
 	productDeployPreviewTriggeredEvent  = "deploy_preview_triggered"
 	productUpStartedEvent               = "up_started"
 	productWakeTriggeredEvent           = "wake_triggered"
+	productFeedbackEvent                = "feedback"
 
 	// productEventsCloseTimeout bounds how long Close waits for in-flight events,
 	// so a slow network can't hold the CLI on exit.

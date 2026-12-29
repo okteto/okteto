@@ -196,6 +196,8 @@ func GetRegistryConfigFromOktetoConfig(okCtx OktetoContextInterface) *okteto.Con
 func (ob *OktetoBuilder) buildWithOkteto(ctx context.Context, buildOptions *types.BuildOptions, ioCtrl *io.Controller, run buildkit.SolveBuildFn) error {
 	oktetoLog.Infof("building your image using %s connector", ob.connector.GetType())
 
+	buildOptions.BuildArgs = newOktetoRegistries(ob.OktetoContext).expandBuildArgs(buildOptions.BuildArgs)
+
 	var err error
 	if buildOptions.File != "" {
 		// Preserve the original user-facing path before translation

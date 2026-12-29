@@ -313,6 +313,7 @@ func (c *Command) initOktetoContext(ctx context.Context, ctxOptions *Options) er
 		okteto.GetContext().ClusterID = clusterInfo.ClusterID
 	}
 	okteto.GetContext().DivertCRDSEnabled = clusterMetadata.DivertCRDSEnabled
+	okteto.GetContext().RecommendedCLIVersion = clusterMetadata.CliClusterVersion
 
 	// Populate gateway metadata if available
 	if clusterMetadata.GatewayName != "" && clusterMetadata.GatewayNamespace != "" {

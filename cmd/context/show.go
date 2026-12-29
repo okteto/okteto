@@ -19,11 +19,28 @@ import (
 	"fmt"
 
 	"github.com/okteto/okteto/cmd/utils"
+	"github.com/okteto/okteto/pkg/config"
 	oktetoLog "github.com/okteto/okteto/pkg/log"
 	"github.com/okteto/okteto/pkg/okteto"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v2"
 )
+
+// contextInfo is the output of "okteto context show"
+type contextInfo struct {
+	okteto.Context `yaml:",inline"`
+
+	CLIVersion            string `json:"cliVersion,omitempty" yaml:"cliVersion,omitempty"`
+	RecommendedCLIVersion string `json:"recommendedCliVersion,omitempty" yaml:"recommendedCliVersion,omitempty"`
+}
+
+func newContextInfo(current okteto.Context, cliVersion string) contextInfo {
+	return contextInfo{
+		Context:               current,
+		CLIVersion:            cliVersion,
+		RecommendedCLIVersion: current.RecommendedCLIVersion,
+	}
+}
 
 // Show current context
 func Show() *cobra.Command {
@@ -40,7 +57,7 @@ func Show() *cobra.Command {
 				return err
 			}
 			ctxStore := okteto.GetContextStore()
-			current := ctxStore.Contexts[ctxStore.CurrentContext]
+			current := newContextInfo(*ctxStore.Contexts[ctxStore.CurrentContext], config.VersionString)
 			if err := validateOutput(output); err != nil {
 				return err
 			}

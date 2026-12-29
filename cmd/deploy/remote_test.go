@@ -257,8 +257,7 @@ func TestDeployRemoteWithCtx(t *testing.T) {
 			Context: "../..",
 			Image:   "test-image",
 			Divert: &model.DivertDeploy{
-				Namespace: "test-divert",
-				Driver:    "divert-driver",
+				Driver: "divert-driver",
 			},
 			Commands: []model.DeployCommand{
 				{
@@ -359,8 +358,7 @@ func TestDeployRemote(t *testing.T) {
 		Deploy: &model.DeployInfo{
 			Image: "test-image",
 			Divert: &model.DivertDeploy{
-				Namespace: "test-divert",
-				Driver:    "divert-driver",
+				Driver: "divert-driver",
 			},
 			Commands: []model.DeployCommand{
 				{
@@ -429,8 +427,7 @@ func TestDeployRemoteWithError(t *testing.T) {
 		Deploy: &model.DeployInfo{
 			Image: "test-image",
 			Divert: &model.DivertDeploy{
-				Namespace: "test-divert",
-				Driver:    "divert-driver",
+				Driver: "divert-driver",
 			},
 			Commands: []model.DeployCommand{
 				{

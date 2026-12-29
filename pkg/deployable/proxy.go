@@ -37,12 +37,17 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/serializer/json"
 	"k8s.io/apimachinery/pkg/runtime/serializer/protobuf"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"k8s.io/kubectl/pkg/scheme"
 )
 
 const (
 	headerUpgrade = "Upgrade"
+
+	// customResourcePathSegments is the number of segments of the path of a namespaced custom resource in the
+	// Kubernetes API: /apis/<group>/<version>/namespaces/<namespace>/<resource>/<name>
+	customResourcePathSegments = 7
 )
 
 type proxyConfig struct {
@@ -196,6 +201,72 @@ func shouldInterceptRequest(r *http.Request) bool {
 	return false
 }
 
+// isVirtualServiceMergePatch tells whether a request updates a virtual service with a JSON merge patch, which is how
+// a client-side apply updates a custom resource
+func isVirtualServiceMergePatch(r *http.Request) bool {
+	return isCustomResourceMergePatch(r, istioNetworkingGroup, "virtualservices")
+}
+
+// isHTTPRouteMergePatch tells whether a request updates an HTTPRoute with a JSON merge patch
+func isHTTPRouteMergePatch(r *http.Request) bool {
+	return isCustomResourceMergePatch(r, gatewayAPIGroup, "httproutes")
+}
+
+// isCustomResourceMergePatch tells whether a request updates a namespaced custom resource of the given group and
+// resource with a JSON merge patch
+func isCustomResourceMergePatch(r *http.Request, group, resource string) bool {
+	if r.Method != http.MethodPatch || r.Header.Get("Content-Type") != string(types.MergePatchType) {
+		return false
+	}
+	// /apis/<group>/<version>/namespaces/<namespace>/<resource>/<name>
+	segments := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	return len(segments) == customResourcePathSegments &&
+		segments[0] == "apis" &&
+		segments[1] == group &&
+		segments[3] == "namespaces" &&
+		segments[5] == resource
+}
+
+// requestNamespace returns the namespace of a request to a namespaced resource, or an empty string for the others:
+// /api/v1/namespaces/<namespace>/... and /apis/<group>/<version>/namespaces/<namespace>/...
+func requestNamespace(r *http.Request) string {
+	segments := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	index := 0
+	switch {
+	case len(segments) > 0 && segments[0] == "api":
+		index = 2
+	case len(segments) > 0 && segments[0] == "apis":
+		index = 3
+	default:
+		return ""
+	}
+	// The namespace must be followed by a resource: /api/v1/namespaces/<name> is the namespace itself
+	if len(segments) < index+3 || segments[index] != "namespaces" {
+		return ""
+	}
+	return segments[index+1]
+}
+
+// translateCustomResourceMergePatch replaces the body of the merge patch of a custom resource with its translation,
+// which the given function returns from the name and namespace of the custom resource and the patch
+func translateCustomResourceMergePatch(r *http.Request, translate func(name, namespace string, patch []byte) ([]byte, error)) error {
+	b, err := io.ReadAll(r.Body)
+	if err != nil {
+		return fmt.Errorf("could not read the request body: %w", err)
+	}
+	defer r.Body.Close()
+
+	// /apis/<group>/<version>/namespaces/<namespace>/<resource>/<name>
+	segments := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	patch, err := translate(segments[6], segments[4], b)
+	if err != nil {
+		return err
+	}
+	r.ContentLength = int64(len(patch))
+	r.Body = io.NopCloser(bytes.NewReader(patch))
+	return nil
+}
+
 // decodeObject decodes the bytes into a runtime.Object
 // It first tries to decode as a typed object using UniversalDeserializer
 // If that fails (e.g., for CRDs), it falls back to decoding as unstructured
@@ -250,9 +321,11 @@ func (ph *proxyHandler) getProxyHandler(token string, clusterConfig *rest.Config
 
 	handler := http.NewServeMux()
 
-	destinationURL := &url.URL{
-		Host:   strings.TrimPrefix(clusterConfig.Host, "https://"),
-		Scheme: "https",
+	// The reverse proxies join the path of the server to the path of every request, as client-go does
+	destinationURL, err := kubernetesServerURL(clusterConfig.Host)
+	if err != nil {
+		oktetoLog.Infof("could not parse the kubernetes server: %s", err)
+		return nil, err
 	}
 	proxy := httputil.NewSingleHostReverseProxy(destinationURL)
 	proxy.Transport = trans
@@ -290,7 +363,26 @@ func (ph *proxyHandler) getProxyHandler(token string, clusterConfig *rest.Config
 			reverseProxy.Transport = t
 		}
 
+		// The Host header is the host of the server, without its path. The path of the request stays the one of the
+		// request to the proxy until the reverse proxy forwards it: the translations tell the resource by it
 		r.Host = destinationURL.Host
+		var translateMergePatch func(name, namespace string, patch []byte) ([]byte, error)
+		switch {
+		case isVirtualServiceMergePatch(r):
+			translateMergePatch = ph.translator.ModifyVirtualServiceMergePatch
+		case isHTTPRouteMergePatch(r):
+			translateMergePatch = ph.translator.ModifyHTTPRouteMergePatch
+		}
+		if translateMergePatch != nil {
+			if err := translateCustomResourceMergePatch(r, translateMergePatch); err != nil {
+				oktetoLog.Info(err)
+				rw.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			reverseProxy.ServeHTTP(rw, r)
+			return
+		}
+
 		// Modify all resources updated or created to include the label.
 		if shouldInterceptRequest(r) {
 			b, err := io.ReadAll(r.Body)
@@ -319,7 +411,7 @@ func (ph *proxyHandler) getProxyHandler(token string, clusterConfig *rest.Config
 			}
 
 			// Modify the object (works for both typed and unstructured objects)
-			if err := ph.translator.Modify(obj); err != nil {
+			if err := ph.translator.Modify(obj, requestNamespace(r)); err != nil {
 				oktetoLog.Info(err)
 				rw.WriteHeader(http.StatusInternalServerError)
 				return
@@ -345,6 +437,25 @@ func (ph *proxyHandler) getProxyHandler(token string, clusterConfig *rest.Config
 
 	return handler, nil
 
+}
+
+// kubernetesServerURL returns the URL of the server of a cluster. Its path, if any, is a prefix of the path of every
+// request to the Kubernetes API, as client-go does
+func kubernetesServerURL(host string) (*url.URL, error) {
+	serverURL, err := url.Parse(host)
+	if err == nil && serverURL.Scheme != "" && serverURL.Host != "" {
+		return serverURL, nil
+	}
+	// A host or a host:port pair without a scheme, as client-go accepts them. The proxy has always taken them for
+	// https servers
+	serverURL, err = url.Parse("https://" + host)
+	if err != nil {
+		return nil, fmt.Errorf("invalid kubernetes server %q: %w", host, err)
+	}
+	if serverURL.Path != "" && serverURL.Path != "/" {
+		return nil, fmt.Errorf("invalid kubernetes server %q: it must be a URL or a host:port pair", host)
+	}
+	return serverURL, nil
 }
 
 func (ph *proxyHandler) SetName(name string) {

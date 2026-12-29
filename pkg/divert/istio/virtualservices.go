@@ -21,12 +21,9 @@ import (
 	"strings"
 
 	"github.com/okteto/okteto/pkg/constants"
-	"github.com/okteto/okteto/pkg/k8s/labels"
 	"github.com/okteto/okteto/pkg/model"
 	"github.com/okteto/okteto/pkg/okteto"
-	istioNetworkingV1beta1 "istio.io/api/networking/v1beta1"
-	istioV1beta1 "istio.io/client-go/pkg/apis/networking/v1beta1"
-	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 )
 
 func (d *Driver) getDivertAnnotationName() string {
@@ -39,70 +36,153 @@ func (d *Driver) getDeprecatedDivertAnnotationName() string {
 	return fmt.Sprintf(constants.OktetoDeprecatedDivertAnnotationTemplate, d.namespace, d.name)
 }
 
-func (d *Driver) translateDivertVirtualService(vs *istioV1beta1.VirtualService, routes []string) (*istioV1beta1.VirtualService, error) {
-	result := vs.DeepCopy()
-	if result.Annotations == nil {
-		result.Annotations = map[string]string{}
-	}
-	annotation := DivertTransformation{
+// divertAnnotationPatch returns the JSON merge patch that adds, to a virtual service, the annotation that makes Okteto
+// divert the given routes to the developer namespace
+func (d *Driver) divertAnnotationPatch(routes []string) ([]byte, error) {
+	annotation, err := json.Marshal(DivertTransformation{
 		Namespace: d.namespace,
 		Routes:    routes,
-	}
-	bytes, err := json.Marshal(annotation)
+	})
 	if err != nil {
 		return nil, err
 	}
-	result.Annotations[d.getDivertAnnotationName()] = string(bytes)
+	return annotationsPatch(map[string]interface{}{d.getDivertAnnotationName(): string(annotation)})
+}
+
+// restoreAnnotationPatch returns the JSON merge patch that removes the divert annotations of a virtual service
+func (d *Driver) restoreAnnotationPatch() ([]byte, error) {
+	return annotationsPatch(map[string]interface{}{
+		d.getDivertAnnotationName():           nil,
+		d.getDeprecatedDivertAnnotationName(): nil,
+	})
+}
+
+// annotationsPatch returns the JSON merge patch that sets the given annotations, and removes the ones that are nil
+func annotationsPatch(annotations map[string]interface{}) ([]byte, error) {
+	return json.Marshal(map[string]interface{}{
+		"metadata": map[string]interface{}{"annotations": annotations},
+	})
+}
+
+// translateDivertHost returns the copy, for the developer namespace, of a virtual service of the shared namespace:
+// it has its own hosts, its routes add the divert header to the requests, and they still go to the services of the
+// shared namespace. The virtual service is not read as a typed one, so every other field is kept as it is
+func (d *Driver) translateDivertHost(vs *unstructured.Unstructured) (*unstructured.Unstructured, error) {
+	result := vs.DeepCopy()
+	resultLabels := result.GetLabels()
+	if resultLabels == nil {
+		resultLabels = map[string]string{}
+	}
+	resultLabels[model.DeployedByLabel] = d.name
+	resultLabels[model.OktetoAutoCreateAnnotation] = "true"
+	result.SetLabels(resultLabels)
+	result.SetNamespace(d.namespace)
+	result.SetResourceVersion("")
+	unstructured.RemoveNestedField(result.Object, "metadata", "uid")
+	unstructured.RemoveNestedField(result.Object, "spec", "tls")
+	hosts := []string{
+		fmt.Sprintf("%s-%s.%s", result.GetName(), d.namespace, okteto.GetSubdomain()),
+		fmt.Sprintf("%s.%s.svc.cluster.local", result.GetName(), d.namespace),
+	}
+	if err := unstructured.SetNestedStringSlice(result.Object, hosts, "spec", "hosts"); err != nil {
+		return nil, fmt.Errorf("could not set the hosts of virtual service '%s/%s': %w", vs.GetNamespace(), vs.GetName(), err)
+	}
+
+	routes, found, err := unstructured.NestedSlice(result.Object, "spec", "http")
+	if err != nil {
+		return nil, fmt.Errorf("could not read the routes of virtual service '%s/%s': %w", vs.GetNamespace(), vs.GetName(), err)
+	}
+	if !found {
+		return result, nil
+	}
+	for i := range routes {
+		route, ok := routes[i].(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if err := d.injectDivertHeaderIntoRoute(route); err != nil {
+			return nil, fmt.Errorf("could not set the divert header of virtual service '%s/%s': %w", vs.GetNamespace(), vs.GetName(), err)
+		}
+		if err := qualifyDestinations(route, vs.GetNamespace()); err != nil {
+			return nil, fmt.Errorf("could not set the destinations of virtual service '%s/%s': %w", vs.GetNamespace(), vs.GetName(), err)
+		}
+	}
+	if err := unstructured.SetNestedSlice(result.Object, routes, "spec", "http"); err != nil {
+		return nil, fmt.Errorf("could not set the routes of virtual service '%s/%s': %w", vs.GetNamespace(), vs.GetName(), err)
+	}
 	return result, nil
 }
 
-func (d *Driver) restoreDivertVirtualService(vs *istioV1beta1.VirtualService) *istioV1beta1.VirtualService {
-	result := vs.DeepCopy()
-	if result.Annotations == nil {
-		result.Annotations = map[string]string{}
+// injectDivertHeaderIntoRoute makes an HTTP route add the divert header of the developer namespace to its requests.
+// A null "headers", "headers.request" or "headers.request.add" is the same as a missing one, and gets the header too.
+// If the route already adds a baggage header, its other members are kept
+func (d *Driver) injectDivertHeaderIntoRoute(route map[string]interface{}) error {
+	fields := route
+	for _, field := range []string{"headers", "request", "add"} {
+		value, found := fields[field]
+		if !found || value == nil {
+			next := map[string]interface{}{}
+			fields[field] = next
+			fields = next
+			continue
+		}
+		next, ok := value.(map[string]interface{})
+		if !ok {
+			return fmt.Errorf("the field '%s' of an HTTP route is not an object", field)
+		}
+		fields = next
 	}
-	delete(result.Annotations, d.getDivertAnnotationName())
-	delete(result.Annotations, d.getDeprecatedDivertAnnotationName())
-	return result
+	baggage, _ := fields[constants.OktetoDivertBaggageHeader].(string)
+	fields[constants.OktetoDivertBaggageHeader] = d.addDivertToBaggage(baggage)
+	return nil
 }
 
-func (d *Driver) translateDivertHost(vs *istioV1beta1.VirtualService) *istioV1beta1.VirtualService {
-	result := vs.DeepCopy()
-	labels.SetInMetadata(&result.ObjectMeta, model.DeployedByLabel, d.name)
-	labels.SetInMetadata(&result.ObjectMeta, model.OktetoAutoCreateAnnotation, "true")
-	result.Namespace = d.namespace
-	result.ResourceVersion = ""
-	result.UID = types.UID("")
-	result.Spec.Tls = nil
-	result.Spec.Hosts = []string{
-		fmt.Sprintf("%s-%s.%s", result.Name, d.namespace, okteto.GetSubdomain()),
-		fmt.Sprintf("%s.%s.svc.cluster.local", result.Name, d.namespace),
+// addDivertToBaggage returns the given value of a baggage header, which is a list of members separated by commas, with
+// the divert member of the developer namespace. It replaces any other divert member
+func (d *Driver) addDivertToBaggage(baggage string) string {
+	members := []string{}
+	for _, member := range strings.Split(baggage, ",") {
+		key, _, _ := strings.Cut(member, "=")
+		key = strings.TrimSpace(key)
+		if key == "" || key == constants.OktetoDivertHeaderName {
+			continue
+		}
+		members = append(members, strings.TrimSpace(member))
 	}
+	members = append(members, fmt.Sprintf("%s=%s", constants.OktetoDivertHeaderName, d.namespace))
+	return strings.Join(members, ",")
+}
 
-	d.injectDivertHeader(&result.Spec)
-
-	for i := range result.Spec.Http {
-
-		for j := range result.Spec.Http[i].Route {
-			if !strings.Contains(result.Spec.Http[i].Route[j].Destination.Host, ".") {
-				result.Spec.Http[i].Route[j].Destination.Host = fmt.Sprintf("%s.%s.svc.cluster.local", result.Spec.Http[i].Route[j].Destination.Host, vs.Namespace)
+// qualifyDestinations adds the given namespace to the destinations of an HTTP route that are the name of a service,
+// which is relative to the namespace of its virtual service. It includes the services that the route mirrors to
+func qualifyDestinations(route map[string]interface{}, namespace string) error {
+	for _, field := range []string{"route", "mirrors"} {
+		destinations, ok := route[field].([]interface{})
+		if !ok {
+			continue
+		}
+		for i := range destinations {
+			destination, ok := destinations[i].(map[string]interface{})
+			if !ok {
+				continue
+			}
+			if err := qualifyHost(destination, namespace, "destination", "host"); err != nil {
+				return err
 			}
 		}
 	}
-	return result
+	// "mirror" is the older field for a single mirror, and it is a destination itself
+	return qualifyHost(route, namespace, "mirror", "host")
 }
 
-func (d *Driver) injectDivertHeader(vsSpec *istioNetworkingV1beta1.VirtualService) {
-	for i := range vsSpec.Http {
-		if vsSpec.Http[i].Headers == nil {
-			vsSpec.Http[i].Headers = &istioNetworkingV1beta1.Headers{}
-		}
-		if vsSpec.Http[i].Headers.Request == nil {
-			vsSpec.Http[i].Headers.Request = &istioNetworkingV1beta1.Headers_HeaderOperations{}
-		}
-		if vsSpec.Http[i].Headers.Request.Add == nil {
-			vsSpec.Http[i].Headers.Request.Add = map[string]string{}
-		}
-		vsSpec.Http[i].Headers.Request.Add[constants.OktetoDivertBaggageHeader] = fmt.Sprintf("%s=%s", constants.OktetoDivertHeaderName, d.namespace)
+// qualifyHost adds the given namespace to the host in the given field of an object, if it is the name of a service
+func qualifyHost(obj map[string]interface{}, namespace string, fields ...string) error {
+	host, found, err := unstructured.NestedString(obj, fields...)
+	if err != nil {
+		return err
 	}
+	if !found || strings.Contains(host, ".") {
+		return nil
+	}
+	return unstructured.SetNestedField(obj, fmt.Sprintf("%s.%s.svc.cluster.local", host, namespace), fields...)
 }
