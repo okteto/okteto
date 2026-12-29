@@ -156,6 +156,7 @@ type DownOptions struct {
 // RunOktetoDown runs an okteto down command
 func RunOktetoDown(oktetoPath string, downOpts *DownOptions) error {
 	downCMD := exec.Command(oktetoPath, "down", "-v")
+	downCMD.Env = os.Environ()
 	if downOpts.ManifestPath != "" {
 		downCMD.Args = append(downCMD.Args, "-f", downOpts.ManifestPath)
 	}
@@ -164,6 +165,8 @@ func RunOktetoDown(oktetoPath string, downOpts *DownOptions) error {
 	}
 	if downOpts.Workdir != "" {
 		downCMD.Dir = downOpts.Workdir
+		// The tests run okteto up with this folder as its home, and down needs the same one to stop Syncthing
+		downCMD.Env = append(downCMD.Env, fmt.Sprintf("%s=%s", constants.OktetoHomeEnvVar, downOpts.Workdir))
 	}
 	if v := os.Getenv(model.OktetoURLEnvVar); v != "" {
 		downCMD.Env = append(downCMD.Env, fmt.Sprintf("%s=%s", model.OktetoURLEnvVar, v))
@@ -177,7 +180,6 @@ func RunOktetoDown(oktetoPath string, downOpts *DownOptions) error {
 	if downOpts.Service != "" {
 		downCMD.Args = append(downCMD.Args, downOpts.Service)
 	}
-	downCMD.Env = os.Environ()
 	o, err := downCMD.CombinedOutput()
 
 	log.Printf("okteto down output:\n%s", string(o))
