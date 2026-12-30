@@ -459,7 +459,7 @@ func (serviceRaw *ServiceRaw) toService(svcName string, stack *Stack, topLevelSe
 
 	svc.Resources = unmarshalDeployResources(serviceRaw.Deploy, serviceRaw.Resources, serviceRaw.CpuCount, serviceRaw.Cpus, serviceRaw.MemLimit.Quantity, serviceRaw.MemReservation.Quantity)
 
-	svc.Replicas = unmarshalDeployReplicas(serviceRaw.Deploy, serviceRaw.Scale, serviceRaw.Replicas)
+	svc.Replicas, svc.replicasSet = unmarshalDeployReplicas(serviceRaw.Deploy, serviceRaw.Scale, serviceRaw.Replicas)
 
 	svc.Image = serviceRaw.Image
 	svc.Build, err = serviceRaw.Build.toBuildInfo(topLevelSecrets)
@@ -1261,17 +1261,17 @@ func parseComposeBytes(value string) (int64, bool) {
 	return int64(number * multiplier), true
 }
 
-func unmarshalDeployReplicas(deployInfo *DeployInfoRaw, scale, replicas *int32) int32 {
+func unmarshalDeployReplicas(deployInfo *DeployInfoRaw, scale, replicas *int32) (int32, bool) {
 	if replicas != nil {
-		return *replicas
+		return *replicas, true
 	}
 	if deployInfo != nil && deployInfo.Replicas != nil {
-		return *deployInfo.Replicas
+		return *deployInfo.Replicas, true
 	}
 	if scale != nil {
-		return *scale
+		return *scale, true
 	}
-	return DefaultReplicasNumber
+	return DefaultReplicasNumber, false
 }
 
 // applyTo overrides only the values set under deploy.resources, so the service's own
