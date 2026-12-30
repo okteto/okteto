@@ -41,6 +41,25 @@ deploy:
   - echo "deploying"
 `
 
+	oktetoManifestWithTestUsers = `
+test:
+  default-image:
+    user: 1000
+    commands:
+      - test "$(id -u)" = 1000 && touch file
+
+  user-of-the-image:
+    image: grafana/k6
+    commands:
+      - test "$(id -un)" = k6 && touch file
+
+  root:
+    image: grafana/k6
+    user: root
+    commands:
+      - test "$(id -u)" = 0 && touch file
+`
+
 	oktetoManifestWithPassingTestAndArtifacts = `
 test:
   unit:
@@ -275,6 +294,40 @@ func TestOktetoTestsWithAnotherUser(t *testing.T) {
 	out, err := commands.RunOktetoTestAndGetOutput(oktetoPath, testOptions)
 	require.NoError(t, err)
 	assert.Contains(t, out, "Test container 'unit' passed")
+
+	require.NoError(t, commands.RunOktetoDeleteNamespace(oktetoPath, namespaceOpts))
+}
+
+// TestOktetoTestsRunAsTheirUser validates that the commands run as the user of the image, or as the one the test sets,
+// and that this user can write to the source code
+func TestOktetoTestsRunAsTheirUser(t *testing.T) {
+	integration.SkipIfNotOktetoCluster(t)
+	t.Parallel()
+	oktetoPath, err := integration.GetOktetoPath()
+	require.NoError(t, err)
+
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "okteto.yml"), []byte(oktetoManifestWithTestUsers), 0600))
+
+	testNamespace := integration.GetTestNamespace(t.Name())
+	namespaceOpts := &commands.NamespaceOptions{
+		Namespace:  testNamespace,
+		OktetoHome: dir,
+		Token:      token,
+	}
+	require.NoError(t, commands.RunOktetoCreateNamespace(oktetoPath, namespaceOpts))
+
+	out, err := commands.RunOktetoTestAndGetOutput(oktetoPath, &commands.TestOptions{
+		Workdir:    dir,
+		Namespace:  testNamespace,
+		OktetoHome: dir,
+		Token:      token,
+		NoCache:    true,
+	})
+	require.NoError(t, err)
+	require.Contains(t, out, "Test container 'default-image' passed")
+	require.Contains(t, out, "Test container 'user-of-the-image' passed")
+	require.Contains(t, out, "Test container 'root' passed")
 
 	require.NoError(t, commands.RunOktetoDeleteNamespace(oktetoPath, namespaceOpts))
 }

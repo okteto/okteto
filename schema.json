@@ -1348,6 +1348,20 @@
               "title": "image",
               "description": "The base image used to run your test.\nDocumentation: https://www.okteto.com/docs/reference/okteto-manifest/#image-string-optional-1"
             },
+            "user": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "pattern": "^\\S+$"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              ],
+              "title": "user",
+              "description": "The user the commands run as: a name or an id, with an optional group, such as node, 1000 or 1000:1000. By default, the user of the image.\nDocumentation: https://www.okteto.com/docs/reference/okteto-manifest/#test"
+            },
             "skipIfNoFileChanges": {
               "type": "boolean",
               "title": "skipIfNoFileChanges",
