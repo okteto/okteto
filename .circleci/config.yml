@@ -83,6 +83,7 @@ jobs:
       - restore_cache:
           keys:
             - golangci-lint-cache-v2-{{ checksum ".golangci.yml" }}-{{ checksum "go.sum" }}
+            - golangci-lint-cache-v2-{{ checksum ".golangci.yml" }}-
       - run: golangci-lint run -v --timeout 5m
       - save_cache:
           key: golangci-lint-cache-v2-{{ checksum ".golangci.yml" }}-{{ checksum "go.sum" }}
@@ -99,6 +100,7 @@ jobs:
       - restore_cache:
           keys:
             - v1-bin-pkg-cache-{{ checksum "go.sum" }}
+            - v1-bin-pkg-cache-
       - run:
           name: Build all binaries
           command: env VERSION_STRING=$CIRCLE_TAG make -j 3 build-all
@@ -145,6 +147,7 @@ jobs:
       - restore_cache:
           keys:
             - v4-pkg-cache-{{ checksum "go.sum" }}
+            - v4-pkg-cache-
       - run:
           name: Compile integration tests
           command: make build-integration
@@ -176,12 +179,18 @@ jobs:
       - restore_cache:
           keys:
             - v5-pkg-cache-windows-1-15-{{ checksum "go.sum" }}
+            - v5-pkg-cache-windows-1-15-
       - run:
           name: Run unit tests
           command: |
             go mod download
             go version
             go test ./...
+      - save_cache:
+          key: v5-pkg-cache-windows-1-15-{{ checksum "go.sum" }}
+          paths:
+            - ~\AppData\Local\go-build
+            - ~\go\pkg\mod
 
   e2e-actions:
     executor: golang-ci
@@ -191,6 +200,7 @@ jobs:
       - restore_cache:
           keys:
             - v4-pkg-cache-{{ checksum "go.sum" }}
+            - v4-pkg-cache-
       - attach_workspace:
           at: ./artifacts
       # Install the latest publicly available CLI, as the actions tests use the installed version to checkout the action branch to test
@@ -211,6 +221,7 @@ jobs:
       - restore_cache:
           keys:
             - v4-pkg-cache-{{ checksum "go.sum" }}
+            - v4-pkg-cache-
       - attach_workspace:
           at: ./artifacts
       - run:
@@ -228,6 +239,7 @@ jobs:
       - restore_cache:
           keys:
             - v4-pkg-cache-{{ checksum "go.sum" }}
+            - v4-pkg-cache-
       - attach_workspace:
           at: ./artifacts
       - run:
@@ -248,6 +260,7 @@ jobs:
       - restore_cache:
           keys:
             - v4-pkg-cache-{{ checksum "go.sum" }}
+            - v4-pkg-cache-
       - attach_workspace:
           at: ./artifacts
       - run:
@@ -269,6 +282,7 @@ jobs:
       - restore_cache:
           keys:
             - v4-pkg-cache-{{ checksum "go.sum" }}
+            - v4-pkg-cache-
       - attach_workspace:
           at: ./artifacts
       - run:
@@ -288,6 +302,7 @@ jobs:
       - restore_cache:
           keys:
             - v4-pkg-cache-{{ checksum "go.sum" }}
+            - v4-pkg-cache-
       - attach_workspace:
           at: ./artifacts
       - run:
@@ -307,6 +322,7 @@ jobs:
       - restore_cache:
           keys:
             - v4-pkg-cache-{{ checksum "go.sum" }}
+            - v4-pkg-cache-
       - attach_workspace:
           at: ./artifacts
       - run:
@@ -329,6 +345,7 @@ jobs:
       - restore_cache:
           keys:
             - v4-pkg-cache-{{ checksum "go.sum" }}
+            - v4-pkg-cache-
       - attach_workspace:
           at: ./artifacts
       - run:
@@ -382,6 +399,7 @@ jobs:
       - restore_cache:
           keys:
             - v5-pkg-cache-windows-1-15-{{ checksum "go.sum" }}
+            - v5-pkg-cache-windows-1-15-
       - attach_workspace:
           at: .\artifacts
       - run:
@@ -409,6 +427,7 @@ jobs:
       - restore_cache:
           keys:
             - v5-pkg-cache-windows-1-15-{{ checksum "go.sum" }}
+            - v5-pkg-cache-windows-1-15-
       - attach_workspace:
           at: .\artifacts
       - install-kubectl-and-helm-windows:
@@ -441,6 +460,7 @@ jobs:
       - restore_cache:
           keys:
             - v5-pkg-cache-windows-1-15-{{ checksum "go.sum" }}
+            - v5-pkg-cache-windows-1-15-
       - attach_workspace:
           at: .\artifacts
       - install-kubectl-and-helm-windows
@@ -472,6 +492,7 @@ jobs:
       - restore_cache:
           keys:
             - v5-pkg-cache-windows-1-15-{{ checksum "go.sum" }}
+            - v5-pkg-cache-windows-1-15-
       - attach_workspace:
           at: .\artifacts
       - install-kubectl-and-helm-windows
@@ -503,6 +524,7 @@ jobs:
       - restore_cache:
           keys:
             - v5-pkg-cache-windows-1-15-{{ checksum "go.sum" }}
+            - v5-pkg-cache-windows-1-15-
       - attach_workspace:
           at: .\artifacts
       - install-kubectl-and-helm-windows
@@ -636,24 +658,18 @@ workflows:
     jobs:
       - golangci-lint
       - build-binaries:
-          requires:
-            - "golangci-lint"
           filters:
             branches:
               ignore: *release-branch-regex
             tags:
               ignore: /.*/
       - run-unit-test:
-          requires:
-            - "golangci-lint"
           filters:
             branches:
               ignore: *release-branch-regex
             tags:
               ignore: /.*/
       - run-windows-unit-test:
-          requires:
-            - "golangci-lint"
           filters:
             branches:
               ignore: *release-branch-regex
@@ -771,6 +787,7 @@ workflows:
             - dockerhub
           requires:
             - build-binaries
+            - golangci-lint
           filters:
             branches:
               only: master
