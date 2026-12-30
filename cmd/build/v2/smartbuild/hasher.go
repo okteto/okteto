@@ -18,8 +18,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -148,7 +150,9 @@ func (sh *serviceHasher) hash(buildInfo *build.Info, commitHash string, diff str
 	argsText := strings.Join(args, ";")
 
 	secrets := []string{}
-	for key, value := range buildInfo.Secrets {
+	// Map iteration order is random: go through the secrets in key order so the hash is stable.
+	for _, key := range slices.Sorted(maps.Keys(buildInfo.Secrets)) {
+		value := buildInfo.Secrets[key]
 		var secretStr string
 		if value.Env != "" {
 			secretStr = value.String()
