@@ -19,6 +19,8 @@ import (
 	"fmt"
 	"strconv"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/okteto/okteto/internal/test"
 	"github.com/okteto/okteto/pkg/config"
@@ -27,6 +29,7 @@ import (
 	"github.com/okteto/okteto/pkg/k8s/apps"
 	"github.com/okteto/okteto/pkg/model"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -65,7 +68,7 @@ func TestWaitUntilDevModeIsReady(t *testing.T) {
 	}
 }
 
-func TestWaitUntilAppIsInDevMode_Wait(t *testing.T) {
+func TestCheckAppIsInDevMode_Wait(t *testing.T) {
 	dev := &model.Dev{}
 	tt := []struct {
 		expectedErr error
@@ -88,7 +91,7 @@ func TestWaitUntilAppIsInDevMode_Wait(t *testing.T) {
 
 	for _, tc := range tt {
 		t.Run(tc.name, func(t *testing.T) {
-			w := waitUntilAppIsInDevMode{}
+			w := checkAppIsInDevMode{}
 			app := apps.NewDeploymentApp(&appsv1.Deployment{
 				ObjectMeta: metav1.ObjectMeta{
 					Labels: map[string]string{
@@ -104,6 +107,19 @@ func TestWaitUntilAppIsInDevMode_Wait(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The app is fetched only once, so there is nothing to wait for before failing
+func TestCheckAppIsInDevMode_FailsWithoutWaiting(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		app := apps.NewDeploymentApp(&appsv1.Deployment{})
+
+		err := checkAppIsInDevMode{}.Wait(&model.Dev{}, "", app)
+
+		require.Error(t, err)
+		require.Zero(t, time.Since(start))
+	})
 }
 
 type fakeWaiter struct {
@@ -185,6 +201,6 @@ func TestNewRunningAppGetter(t *testing.T) {
 	assert.NotNil(t, g)
 	assert.Equal(t, c, g.k8sClient)
 	assert.Len(t, g.waiter, 2)
-	assert.IsType(t, waitUntilAppIsInDevMode{}, g.waiter[0])
+	assert.IsType(t, checkAppIsInDevMode{}, g.waiter[0])
 	assert.IsType(t, waitUnitlDevModeIsReady{}, g.waiter[1])
 }
