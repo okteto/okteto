@@ -162,7 +162,6 @@ func addToForwarder(up *upContext) error {
 					}
 					up.Dev.Forward[idx] = forwardWithServiceName
 					f = forwardWithServiceName
-					alreadyAdded[f.Local] = true
 				}
 				if err := up.Forwarder.Add(f); err != nil {
 					oktetoLog.Infof("could not create forward port: %s", err)
