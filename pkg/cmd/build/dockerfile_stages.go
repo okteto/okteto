@@ -190,8 +190,8 @@ func (r *stageResolver) workdir(c *instructions.WorkdirCommand) {
 }
 
 // runMounts reads the --mount flags of a RUN, in order. It reads only the options the cache id
-// needs, as BuildKit reads them: one the CLI can't resolve, such as a uid from the base image's
-// ENV, must not cost the mount its id.
+// and sharing need, as BuildKit reads them: one the CLI can't resolve, such as a uid from the
+// base image's ENV, must not cost the mount its id.
 func (r *stageResolver) runMounts(flags []string, state *stageState) ([]*instructions.Mount, error) {
 	if state == nil {
 		return nil, nil
@@ -215,6 +215,8 @@ func (r *stageResolver) runMounts(flags []string, state *stageState) ([]*instruc
 				m.Type = instructions.MountType(strings.ToLower(value))
 			case "id":
 				m.CacheID = value
+			case "sharing":
+				m.CacheSharing = instructions.ShareMode(value)
 			case "target", "dst", "destination":
 				m.Target = value
 			}

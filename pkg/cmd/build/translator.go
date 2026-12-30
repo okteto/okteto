@@ -219,12 +219,14 @@ func generateProjectHash(repositoryURL, dockerfilePath, buildTarget, cacheTarget
 	return hex.EncodeToString(hash)[:12]
 }
 
-// translate adds an id to every cache mount without one. BuildKit's parser finds the mounts,
-// and the id is inserted in the original text, so the rest of the Dockerfile stays as written.
+// translate adds an id to every cache mount without one, and sharing=private to every cache
+// mount that sets no sharing, so steps that run at the same time don't write to the same cache
+// at once. BuildKit's parser finds the mounts, and the options are inserted in the original
+// text, so the rest of the Dockerfile stays as written.
 func (cmt cacheMountTranslator) translate(dockerfile []byte) []byte {
 	parsed, err := parser.Parse(bytes.NewReader(dockerfile))
 	if err != nil {
-		oktetoLog.Infof("cache mounts keep their ids: failed to parse the Dockerfile: %s", err)
+		oktetoLog.Infof("cache mounts stay as written: failed to parse the Dockerfile: %s", err)
 		return dockerfile
 	}
 
@@ -233,39 +235,45 @@ func (cmt cacheMountTranslator) translate(dockerfile []byte) []byte {
 	for _, node := range parsed.AST.Children {
 		mounts, err := stages.mounts(node)
 		if err != nil {
-			oktetoLog.Infof("cache mounts in line %d keep their ids: %s", node.StartLine, err)
+			oktetoLog.Infof("cache mounts in line %d stay as written: %s", node.StartLine, err)
 			continue
 		}
 
-		ids := make([]string, len(mounts))
+		options := make([]string, len(mounts))
 		for i, m := range mounts {
-			if m.Type == instructions.MountTypeCache && m.CacheID == "" {
-				ids[i] = cmt.hash(cmt.repo, cmt.dockerfilePath, cmt.buildTarget, m.Target)
+			if m.Type != instructions.MountTypeCache {
+				continue
+			}
+			if m.CacheID == "" {
+				options[i] = fmt.Sprintf("id=%s,", cmt.hash(cmt.repo, cmt.dockerfilePath, cmt.buildTarget, m.Target))
+			}
+			if m.CacheSharing == "" {
+				options[i] = fmt.Sprintf("%ssharing=%s,", options[i], instructions.MountSharingPrivate)
 			}
 		}
-		if !slices.ContainsFunc(ids, func(id string) bool { return id != "" }) {
+		if !slices.ContainsFunc(options, func(o string) bool { return o != "" }) {
 			continue
 		}
-		if !insertMountIDs(lines[node.StartLine-1:node.EndLine], ids) {
-			oktetoLog.Infof("cache mounts in line %d keep their ids: their --mount flags are not where the parser found them", node.StartLine)
+		if !insertMountOptions(lines[node.StartLine-1:node.EndLine], options) {
+			oktetoLog.Infof("cache mounts in line %d stay as written: their --mount flags are not where the parser found them", node.StartLine)
 		}
 	}
 	return bytes.Join(lines, nil)
 }
 
-// insertMountIDs inserts "id=<id>," after the i-th "--mount=" of the instruction's lines, for
-// every non-empty ids[i]. Flags come before the command and its heredocs, so the first
+// insertMountOptions inserts options[i] after the i-th "--mount=" of the instruction's lines,
+// for every non-empty options[i]. Flags come before the command and its heredocs, so the first
 // "--mount=" found are the flags. Comment lines inside the instruction are skipped, as the
-// parser does. It changes nothing and returns false if it finds fewer flags than ids.
-func insertMountIDs(lines [][]byte, ids []string) bool {
+// parser does. It changes nothing and returns false if it finds fewer flags than options.
+func insertMountOptions(lines [][]byte, options []string) bool {
 	type position struct{ line, col int }
-	flags := make([]position, 0, len(ids))
-	for i := 0; i < len(lines) && len(flags) < len(ids); i++ {
+	flags := make([]position, 0, len(options))
+	for i := 0; i < len(lines) && len(flags) < len(options); i++ {
 		if i > 0 && isCommentLine(lines[i]) {
 			continue
 		}
 		col := 0
-		for len(flags) < len(ids) {
+		for len(flags) < len(options) {
 			found := bytes.Index(lines[i][col:], mountFlag)
 			if found < 0 {
 				break
@@ -274,18 +282,18 @@ func insertMountIDs(lines [][]byte, ids []string) bool {
 			flags = append(flags, position{line: i, col: col})
 		}
 	}
-	if len(flags) < len(ids) {
+	if len(flags) < len(options) {
 		return false
 	}
 
 	// From the last flag back, so the positions of earlier flags on the same line stay valid
-	for i := len(ids) - 1; i >= 0; i-- {
-		if ids[i] == "" {
+	for i := len(options) - 1; i >= 0; i-- {
+		if options[i] == "" {
 			continue
 		}
 		p := flags[i]
 		line := lines[p.line]
-		lines[p.line] = slices.Concat(line[:p.col], []byte("id="+ids[i]+","), line[p.col:])
+		lines[p.line] = slices.Concat(line[:p.col], []byte(options[i]), line[p.col:])
 	}
 	return true
 }
