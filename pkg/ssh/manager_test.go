@@ -22,12 +22,17 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gliderlabs/ssh"
+	"github.com/okteto/okteto/pkg/constants"
+	oktetoErrors "github.com/okteto/okteto/pkg/errors"
 	oktetoLog "github.com/okteto/okteto/pkg/log"
 	"github.com/okteto/okteto/pkg/model"
 	forwardModel "github.com/okteto/okteto/pkg/model/forward"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 type testHTTPHandler struct {
@@ -366,4 +371,24 @@ func TestAdd(t *testing.T) {
 	if pf.forwards[10012].remoteAddress != "svc:15123" {
 		t.Fatalf("expected 'svc:15123', got '%s'", pf.forwards[10012].remoteAddress)
 	}
+}
+
+// up used to wait 1s before calling Start, which then waited up to 10s for the SSH server
+func TestStartWaitsForTheSSHServer(t *testing.T) {
+	t.Setenv(constants.OktetoFolderEnvVar, t.TempDir())
+	require.NoError(t, GenerateKeys())
+
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr := l.Addr().String()
+	require.NoError(t, l.Close())
+
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		fm := NewForwardManager(context.Background(), addr, "127.0.0.1", "0.0.0.0", nil, "test")
+
+		require.ErrorIs(t, fm.Start("pod", "test"), oktetoErrors.ErrSSHConnectError)
+		assert.GreaterOrEqual(t, time.Since(start), 11*time.Second)
+		assert.Less(t, time.Since(start), 12*time.Second)
+	})
 }

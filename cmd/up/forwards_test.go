@@ -275,3 +275,55 @@ func TestAddToForwarderRetriesPortsSelectedByLabels(t *testing.T) {
 		})
 	}
 }
+
+func TestAddToForwarderTiming(t *testing.T) {
+	tests := []struct {
+		failures    map[int]int
+		expected    map[int][]time.Duration
+		name        string
+		elapsed     time.Duration
+		expectedErr bool
+	}{
+		{
+			name:     "adds the ports without waiting",
+			expected: map[int][]time.Duration{8080: {0}, 8081: {0}, 9000: {0}},
+		},
+		{
+			name:     "retries only the failed port",
+			failures: map[int]int{8081: 2},
+			expected: map[int][]time.Duration{8080: {0}, 8081: {0, time.Second, 2 * time.Second}, 9000: {2 * time.Second}},
+			elapsed:  2 * time.Second,
+		},
+		{
+			name:        "gives up after the timeout",
+			failures:    map[int]int{8080: 100},
+			elapsed:     addToForwarderTimeout,
+			expectedErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := &fakeForwarder{failures: tt.failures, start: time.Now(), calls: map[int][]time.Duration{}}
+				up := &upContext{
+					Forwarder: f,
+					Dev: &model.Dev{
+						Forward: []forward.Forward{{Local: 8080, Remote: 8080}, {Local: 8081, Remote: 8081}},
+						Reverse: []model.Reverse{{Local: 9000, Remote: 9000}},
+					},
+				}
+
+				err := addToForwarder(up)
+
+				assert.Equal(t, tt.elapsed, time.Since(f.start))
+				if tt.expectedErr {
+					assert.Error(t, err)
+					return
+				}
+				assert.NoError(t, err)
+				assert.Equal(t, tt.expected, f.calls)
+			})
+		})
+	}
+}

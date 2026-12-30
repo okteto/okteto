@@ -126,7 +126,8 @@ func (fm *ForwardManager) Start(devPod, namespace string) error {
 	oktetoLog.Info("starting SSH forward manager")
 
 	ticker := time.NewTicker(200 * time.Millisecond)
-	timeoutDuration := 10 * time.Second
+	// up calls Start as soon as the pod is running, so this covers the whole wait for its SSH server
+	timeoutDuration := 11 * time.Second
 	to := time.Now().Add(timeoutDuration)
 	retries := 0
 
