@@ -480,6 +480,65 @@ func TestCacheInvalidationKeyChangesWithTheValues(t *testing.T) {
 // remoteRunSecretMounts returns the ids and targets of the secrets the RUN that runs remote-run mounts
 func remoteRunSecretMounts(t *testing.T, dockerfile []byte) map[string]string {
 	t.Helper()
+	mounts := map[string]string{}
+	for _, m := range remoteRunMounts(t, dockerfile) {
+		if m.Type == instructions.MountTypeSecret {
+			mounts[m.CacheID] = m.Target
+		}
+	}
+	return mounts
+}
+
+// remoteRunTmpfsMounts returns the targets of the tmpfs the RUN that runs remote-run mounts
+func remoteRunTmpfsMounts(t *testing.T, dockerfile []byte) []string {
+	t.Helper()
+	return mountTargets(remoteRunMounts(t, dockerfile), instructions.MountTypeTmpfs)
+}
+
+// remoteRunCacheMounts returns the targets of the caches the RUN that runs remote-run mounts
+func remoteRunCacheMounts(t *testing.T, dockerfile []byte) []string {
+	t.Helper()
+	return mountTargets(remoteRunMounts(t, dockerfile), instructions.MountTypeCache)
+}
+
+// tmpfsMounts returns the targets of the tmpfs that any RUN of the Dockerfile mounts
+func tmpfsMounts(t *testing.T, dockerfile []byte) []string {
+	t.Helper()
+	var mounts []*instructions.Mount
+	for _, run := range runCommands(t, dockerfile) {
+		mounts = append(mounts, instructions.GetMounts(run)...)
+	}
+	return mountTargets(mounts, instructions.MountTypeTmpfs)
+}
+
+// mountTargets returns the targets of the mounts of the given type
+func mountTargets(mounts []*instructions.Mount, mountType instructions.MountType) []string {
+	targets := []string{}
+	for _, m := range mounts {
+		if m.Type == mountType {
+			targets = append(targets, m.Target)
+		}
+	}
+	return targets
+}
+
+// remoteRunMounts returns the mounts of the RUN that runs remote-run
+func remoteRunMounts(t *testing.T, dockerfile []byte) []*instructions.Mount {
+	t.Helper()
+	var remoteRuns []*instructions.RunCommand
+	for _, run := range runCommands(t, dockerfile) {
+		if strings.Contains(strings.Join(run.CmdLine, " "), "okteto remote-run") {
+			remoteRuns = append(remoteRuns, run)
+		}
+	}
+	require.Len(t, remoteRuns, 1)
+
+	return instructions.GetMounts(remoteRuns[0])
+}
+
+// runCommands returns the RUNs of the Dockerfile, expanded, as BuildKit reads the mount options when it expands a RUN
+func runCommands(t *testing.T, dockerfile []byte) []*instructions.RunCommand {
+	t.Helper()
 	result, err := parser.Parse(bytes.NewReader(dockerfile))
 	require.NoError(t, err)
 	stages, _, err := instructions.Parse(result.AST, nil)
@@ -489,25 +548,33 @@ func remoteRunSecretMounts(t *testing.T, dockerfile []byte) map[string]string {
 	for _, stage := range stages {
 		for _, cmd := range stage.Commands {
 			run, ok := cmd.(*instructions.RunCommand)
-			if ok && strings.Contains(strings.Join(run.CmdLine, " "), "okteto remote-run") {
-				runs = append(runs, run)
+			if !ok {
+				continue
 			}
+			require.NoError(t, run.Expand(func(word string) (string, error) { return word, nil }))
+			runs = append(runs, run)
 		}
 	}
-	require.Len(t, runs, 1)
-	// BuildKit reads the mount options when it expands the RUN
-	require.NoError(t, runs[0].Expand(func(word string) (string, error) { return word, nil }))
-
-	mounts := map[string]string{}
-	for _, m := range instructions.GetMounts(runs[0]) {
-		if m.Type == instructions.MountTypeSecret {
-			mounts[m.CacheID] = m.Target
-		}
-	}
-	return mounts
+	return runs
 }
 
 func createTestDockerfile(t *testing.T, secrets []FileSecret) []byte {
+	t.Helper()
+	return createTestDockerfileForCommand(t, DeployCommand, secrets)
+}
+
+func createTestDockerfileForCommand(t *testing.T, command string, secrets []FileSecret) []byte {
+	t.Helper()
+	return createTestDockerfileFromParams(t, &Params{
+		BaseImage:      "alpine",
+		DockerfileName: "Dockerfile",
+		Command:        command,
+		Manifest:       &model.Manifest{Name: "test"},
+		Secrets:        secrets,
+	})
+}
+
+func createTestDockerfileFromParams(t *testing.T, params *Params) []byte {
 	t.Helper()
 	fs := afero.NewMemMapFs()
 	rdc := Runner{
@@ -517,17 +584,83 @@ func createTestDockerfile(t *testing.T, secrets []FileSecret) []byte {
 		ioCtrl:               io.NewIOController(),
 		generateSocketName:   fakeNameGenerator{name: "okteto-socket.sock"}.GenerateName,
 	}
-	dockerfileName, err := rdc.createDockerfile("/test", &Params{
-		BaseImage:      "alpine",
-		DockerfileName: "Dockerfile",
-		Command:        DeployCommand,
-		Manifest:       &model.Manifest{Name: "test"},
-		Secrets:        secrets,
-	})
+	dockerfileName, err := rdc.createDockerfile("/test", params)
 	require.NoError(t, err)
 	dockerfile, err := afero.ReadFile(fs, dockerfileName)
 	require.NoError(t, err)
 	return dockerfile
+}
+
+func TestCreateDockerfileMountsTheOktetoFolderAsATmpfsOnTheDeployRun(t *testing.T) {
+	dockerfile := createTestDockerfileForCommand(t, DeployCommand, nil)
+
+	require.Equal(t, []string{oktetoFolder}, remoteRunTmpfsMounts(t, dockerfile))
+}
+
+func TestCreateDockerfileMountsTheOktetoFolderAsATmpfsOnTheDestroyRun(t *testing.T) {
+	dockerfile := createTestDockerfileForCommand(t, DestroyCommand, nil)
+
+	require.Equal(t, []string{oktetoFolder}, remoteRunTmpfsMounts(t, dockerfile))
+}
+
+func TestCreateDockerfileMountsTheOktetoFolderAsATmpfsOnTheTestRun(t *testing.T) {
+	dockerfile := createTestDockerfileForCommand(t, TestCommand, nil)
+
+	require.Equal(t, []string{oktetoFolder}, remoteRunTmpfsMounts(t, dockerfile))
+}
+
+func TestCreateDockerfileMountsTheOktetoFolderAsATmpfsAlongWithTheCaches(t *testing.T) {
+	dockerfile := createTestDockerfileFromParams(t, &Params{
+		BaseImage:      "alpine",
+		DockerfileName: "Dockerfile",
+		Command:        TestCommand,
+		TestName:       "unit",
+		Caches:         []string{"/my", "/cache"},
+		Manifest:       &model.Manifest{Name: "test"},
+	})
+
+	require.Equal(t, []string{oktetoFolder}, remoteRunTmpfsMounts(t, dockerfile))
+	require.Equal(t, []string{"/my", "/cache"}, remoteRunCacheMounts(t, dockerfile))
+}
+
+func TestCreateDockerfileMountsATmpfsOnlyOnTheRemoteRunRun(t *testing.T) {
+	dockerfile := createTestDockerfile(t, []FileSecret{testFileSecret})
+
+	require.Equal(t, remoteRunTmpfsMounts(t, dockerfile), tmpfsMounts(t, dockerfile))
+}
+
+func TestCreateDockerfilePointsTheOktetoFolderToTheTmpfs(t *testing.T) {
+	dockerfile := createTestDockerfile(t, nil)
+
+	require.Equal(t, oktetoFolder, envFromDockerfile(t, dockerfile)[constants.OktetoFolderEnvVar])
+}
+
+// The RUNs before the one that runs remote-run don't mount the okteto folder, so they must not get its path
+func TestCreateDockerfileSetsTheOktetoFolderAfterTheRegistryTokenInstall(t *testing.T) {
+	dockerfile := string(createTestDockerfile(t, nil))
+
+	registryTokenInstall := strings.Index(dockerfile, "okteto registrytoken install")
+	require.NotEqual(t, -1, registryTokenInstall)
+	require.Less(t, registryTokenInstall, strings.Index(dockerfile, "ENV "+constants.OktetoFolderEnvVar+"="))
+}
+
+func TestCreateDockerfileSetsTheOktetoFolderRightBeforeTheRemoteRunRun(t *testing.T) {
+	dockerfile := string(createTestDockerfile(t, nil))
+
+	oktetoFolderEnv := strings.Index(dockerfile, "ENV "+constants.OktetoFolderEnvVar+"=")
+	require.NotEqual(t, -1, oktetoFolderEnv)
+	remoteRun := strings.Index(dockerfile, "okteto remote-run")
+	require.Less(t, oktetoFolderEnv, remoteRun)
+	require.Equal(t, 1, strings.Count(dockerfile[oktetoFolderEnv:remoteRun], "\nRUN "))
+}
+
+// The Git credential helper is installed in a RUN that doesn't mount the okteto folder either
+func TestCreateDockerfileSetsTheOktetoFolderAfterTheGitCredentialHelperInstall(t *testing.T) {
+	dockerfile := createDeployDockerfile(t, testGitCredentialsIPEndpoint, okteto.InternalAPI{Hostname: "okteto.okteto.example.com"})
+
+	gitCredentialInstall := strings.Index(dockerfile, "okteto git-credential install")
+	require.NotEqual(t, -1, gitCredentialInstall)
+	require.Less(t, gitCredentialInstall, strings.Index(dockerfile, "ENV "+constants.OktetoFolderEnvVar+"="))
 }
 
 func TestCreateDockerfileMountsTheSecretsOnTheRemoteRunRun(t *testing.T) {
@@ -680,8 +813,10 @@ RUN /okteto/bin/okteto registrytoken install --force --log-output=json
 RUN /okteto/bin/okteto git-credential install --system --log-output=plain || true
 ARG OKTETO_GIT_CREDENTIALS_ENDPOINT
 
+ENV OKTETO_FOLDER="/okteto/.okteto"
 RUN \
   \
+  --mount=type=tmpfs,target=/okteto/.okteto \
   --mount=type=secret,id=known_hosts \
   --mount=type=secret,id=OKTETO_SSH_AGENT_SOCKET,env=SSH_AUTH_SOCK \
   --mount=type=secret,id=OKTETO_REMOTE_RUN_TOKEN,env=OKTETO_TOKEN \
@@ -791,8 +926,10 @@ RUN /okteto/bin/okteto registrytoken install --force --log-output=json
 RUN /okteto/bin/okteto git-credential install --system --log-output=plain || true
 ARG OKTETO_GIT_CREDENTIALS_ENDPOINT
 
+ENV OKTETO_FOLDER="/okteto/.okteto"
 RUN \
   \
+  --mount=type=tmpfs,target=/okteto/.okteto \
   --mount=type=secret,id=known_hosts \
   --mount=type=secret,id=OKTETO_SSH_AGENT_SOCKET,env=SSH_AUTH_SOCK \
   --mount=type=secret,id=OKTETO_REMOTE_RUN_TOKEN,env=OKTETO_TOKEN \
@@ -883,8 +1020,10 @@ RUN /okteto/bin/okteto registrytoken install --force --log-output=json
 RUN /okteto/bin/okteto git-credential install --system --log-output=plain || true
 ARG OKTETO_GIT_CREDENTIALS_ENDPOINT
 
+ENV OKTETO_FOLDER="/okteto/.okteto"
 RUN \
   \
+  --mount=type=tmpfs,target=/okteto/.okteto \
   --mount=type=secret,id=known_hosts \
   --mount=type=secret,id=OKTETO_SSH_AGENT_SOCKET,env=SSH_AUTH_SOCK \
   --mount=type=secret,id=OKTETO_REMOTE_RUN_TOKEN,env=OKTETO_TOKEN \
