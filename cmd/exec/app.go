@@ -16,7 +16,6 @@ package exec
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"github.com/okteto/okteto/pkg/cmd/status"
 	"github.com/okteto/okteto/pkg/config"
@@ -26,14 +25,6 @@ import (
 	"github.com/okteto/okteto/pkg/model"
 	"github.com/okteto/okteto/pkg/okteto"
 	"k8s.io/client-go/kubernetes"
-)
-
-const (
-	// maxRetriesUntilAppIsInDevMode is the maximum number of retries until the app is in dev mode
-	maxRetriesUntilAppIsInDevMode = 10
-
-	// retryIntervalUntilAppIsInDevMode is the interval between retries until the app is in dev mode
-	retryIntervalUntilAppIsInDevMode = 500 * time.Millisecond // 0.5 seconds
 )
 
 type appRetriever struct {
@@ -119,7 +110,7 @@ func newRunningAppGetter(c kubernetes.Interface) *runningAppGetter {
 	return &runningAppGetter{
 		k8sClient: c,
 		waiter: []waiter{
-			waitUntilAppIsInDevMode{c},
+			checkAppIsInDevMode{},
 			waitUnitlDevModeIsReady{
 				statusWaiter: status.Wait,
 			},
@@ -140,19 +131,12 @@ func (r *runningAppGetter) GetApp(ctx context.Context, dev *model.Dev, namespace
 	return app, nil
 }
 
-type waitUntilAppIsInDevMode struct {
-	k8sClient kubernetes.Interface
-}
+type checkAppIsInDevMode struct{}
 
-func (w waitUntilAppIsInDevMode) Wait(dev *model.Dev, namespace string, app apps.App) error {
-	ticker := time.NewTicker(retryIntervalUntilAppIsInDevMode)
-	defer ticker.Stop()
-
-	for i := 0; i < maxRetriesUntilAppIsInDevMode; i++ {
-		if apps.IsDevModeOn(app) {
-			return nil
-		}
-		<-ticker.C
+// Wait doesn't block: the app is fetched only once, so its dev mode label can't change
+func (checkAppIsInDevMode) Wait(_ *model.Dev, _ string, app apps.App) error {
+	if apps.IsDevModeOn(app) {
+		return nil
 	}
 	return oktetoErrors.UserError{
 		E:    fmt.Errorf("development mode is not enabled"),
