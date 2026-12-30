@@ -100,8 +100,6 @@ type Entity struct {
 	// NoDivert is true when the deploy runs with --divert=false, which its commands pass to the okteto deploys
 	// they run
 	NoDivert bool
-	// Caches are the caches of a test that remote-run hands back once its commands end
-	Caches []model.TestCache `yaml:"caches,omitempty"`
 }
 
 // IsEmpty checks if the deployable entity is empty
