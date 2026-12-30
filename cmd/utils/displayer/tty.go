@@ -25,9 +25,9 @@ import (
 )
 
 type ttyDisplayer struct {
-	stdoutScanner *bufio.Scanner
-	stderrScanner *bufio.Scanner
-	screenbuf     *screenbuf.ScreenBuf
+	stdoutReader *bufio.Reader
+	stderrReader *bufio.Reader
+	screenbuf    *screenbuf.ScreenBuf
 
 	commandContext context.Context
 	cancel         context.CancelFunc
@@ -37,21 +37,21 @@ type ttyDisplayer struct {
 
 func newTTYDisplayer(stdout, stderr io.Reader) *ttyDisplayer {
 	var (
-		stdoutScanner *bufio.Scanner
-		stderrScanner *bufio.Scanner
+		stdoutReader *bufio.Reader
+		stderrReader *bufio.Reader
 	)
 	if stdout != nil {
-		stdoutScanner = bufio.NewScanner(stdout)
+		stdoutReader = bufio.NewReader(stdout)
 	}
 	if stderr != nil {
-		stderrScanner = bufio.NewScanner(stderr)
+		stderrReader = bufio.NewReader(stderr)
 	}
 
 	commandContext, cancel := context.WithCancel(context.Background())
 
 	return &ttyDisplayer{
-		stdoutScanner:  stdoutScanner,
-		stderrScanner:  stderrScanner,
+		stdoutReader:   stdoutReader,
+		stderrReader:   stderrReader,
 		screenbuf:      screenbuf.New(os.Stdout),
 		commandContext: commandContext,
 		cancel:         cancel,
@@ -63,45 +63,30 @@ func newTTYDisplayer(stdout, stderr io.Reader) *ttyDisplayer {
 func (d *ttyDisplayer) Display(_ string) {
 	var wg sync.WaitGroup
 	wgDelta := 0
-	if d.stdoutScanner != nil {
+	if d.stdoutReader != nil {
 		wgDelta++
 	}
-	if d.stderrScanner != nil {
+	if d.stderrReader != nil {
 		wgDelta++
 	}
 	wg.Add(wgDelta)
-	if d.stdoutScanner != nil {
+	if d.stdoutReader != nil {
 		go func() {
-			for d.stdoutScanner.Scan() {
-				select {
-				case <-d.commandContext.Done():
-				default:
-					line := d.stdoutScanner.Text()
-					oktetoLog.Println(line)
-					continue
-				}
-				break
+			defer wg.Done()
+			if err := readLines(d.commandContext, d.stdoutReader, func(line string) {
+				oktetoLog.Println(line)
+			}); err != nil {
+				oktetoLog.Infof("Error reading command output: %s", err.Error())
 			}
-			if d.stdoutScanner.Err() != nil {
-				oktetoLog.Infof("Error reading command output: %s", d.stdoutScanner.Err().Error())
-			}
-			wg.Done()
 		}()
 	}
 
-	if d.stderrScanner != nil {
+	if d.stderrReader != nil {
 		go func() {
-			for d.stderrScanner.Scan() {
-				select {
-				case <-d.commandContext.Done():
-				default:
-					line := d.stderrScanner.Text()
-					oktetoLog.Println(line)
-					continue
-				}
-				break
-			}
-			wg.Done()
+			defer wg.Done()
+			_ = readLines(d.commandContext, d.stderrReader, func(line string) {
+				oktetoLog.Println(line)
+			})
 		}()
 	}
 	wg.Wait()

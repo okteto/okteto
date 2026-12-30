@@ -24,8 +24,8 @@ import (
 )
 
 type jsonDisplayer struct {
-	stdoutScanner *bufio.Scanner
-	stderrScanner *bufio.Scanner
+	stdoutReader *bufio.Reader
+	stderrReader *bufio.Reader
 
 	commandContext context.Context
 	cancel         context.CancelFunc
@@ -33,21 +33,21 @@ type jsonDisplayer struct {
 
 func newJSONDisplayer(stdout, stderr io.Reader) *jsonDisplayer {
 	var (
-		stdoutScanner *bufio.Scanner
-		stderrScanner *bufio.Scanner
+		stdoutReader *bufio.Reader
+		stderrReader *bufio.Reader
 	)
 	if stdout != nil {
-		stdoutScanner = bufio.NewScanner(stdout)
+		stdoutReader = bufio.NewReader(stdout)
 	}
 	if stderr != nil {
-		stderrScanner = bufio.NewScanner(stderr)
+		stderrReader = bufio.NewReader(stderr)
 	}
 
 	commandContext, cancel := context.WithCancel(context.Background())
 
 	return &jsonDisplayer{
-		stdoutScanner:  stdoutScanner,
-		stderrScanner:  stderrScanner,
+		stdoutReader:   stdoutReader,
+		stderrReader:   stderrReader,
 		commandContext: commandContext,
 		cancel:         cancel,
 	}
@@ -56,42 +56,28 @@ func newJSONDisplayer(stdout, stderr io.Reader) *jsonDisplayer {
 func (d *jsonDisplayer) Display(_ string) {
 	var wg sync.WaitGroup
 	wgDelta := 0
-	if d.stdoutScanner != nil {
+	if d.stdoutReader != nil {
 		wgDelta++
 	}
-	if d.stderrScanner != nil {
+	if d.stderrReader != nil {
 		wgDelta++
 	}
 	wg.Add(wgDelta)
-	if d.stdoutScanner != nil {
+	if d.stdoutReader != nil {
 		go func() {
-			for d.stdoutScanner.Scan() {
-				select {
-				case <-d.commandContext.Done():
-				default:
-					line := d.stdoutScanner.Text()
-					oktetoLog.FPrintln(os.Stdout, line)
-					continue
-				}
-				break
-			}
-			wg.Done()
+			defer wg.Done()
+			_ = readLines(d.commandContext, d.stdoutReader, func(line string) {
+				oktetoLog.FPrintln(os.Stdout, line)
+			})
 		}()
 	}
 
-	if d.stderrScanner != nil {
+	if d.stderrReader != nil {
 		go func() {
-			for d.stderrScanner.Scan() {
-				select {
-				case <-d.commandContext.Done():
-				default:
-					line := d.stderrScanner.Text()
-					oktetoLog.FPrintln(os.Stdout, line)
-					continue
-				}
-				break
-			}
-			wg.Done()
+			defer wg.Done()
+			_ = readLines(d.commandContext, d.stderrReader, func(line string) {
+				oktetoLog.FPrintln(os.Stdout, line)
+			})
 		}()
 	}
 	wg.Wait()
