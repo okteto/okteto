@@ -894,6 +894,152 @@ func TestStack_MergeKeepsBaseVolumesAndEndpoints(t *testing.T) {
 	assert.Equal(t, expectedEndpoints, result.Endpoints)
 }
 
+func TestStack_MergeKeepsBaseServiceEntries(t *testing.T) {
+	baseSvc := &Service{
+		Environment: env.Environment{{Name: "DB_HOST", Value: "db"}, {Name: "MODE", Value: "base"}},
+		Labels:      Labels{"team": "a", "tier": "base"},
+		Annotations: Annotations{"owner": "a", "stage": "base"},
+		DependsOn: DependsOn{
+			"cache": {Condition: DependsOnServiceRunning},
+			"db":    {Condition: DependsOnServiceRunning},
+		},
+	}
+	// These share their maps and list with the base service, so they show if the merge changes them in place
+	baseEnvironment, baseLabels := baseSvc.Environment, baseSvc.Labels
+	baseAnnotations, baseDependsOn := baseSvc.Annotations, baseSvc.DependsOn
+
+	base := &Stack{Services: map[string]*Service{"app": baseSvc}}
+	override := &Stack{Services: map[string]*Service{
+		"app": {
+			Environment: env.Environment{{Name: "DEBUG", Value: "1"}, {Name: "MODE", Value: "override"}},
+			Labels:      Labels{"tier": "override", "zone": "b"},
+			Annotations: Annotations{"stage": "override", "zone": "b"},
+			DependsOn: DependsOn{
+				"db":    {Condition: DependsOnServiceHealthy},
+				"queue": {Condition: DependsOnServiceRunning},
+			},
+		},
+	}}
+
+	result := base.Merge(override).Services["app"]
+
+	require.Equal(t, env.Environment{
+		{Name: "DB_HOST", Value: "db"},
+		{Name: "DEBUG", Value: "1"},
+		{Name: "MODE", Value: "override"},
+	}, result.Environment)
+	require.Equal(t, Labels{"team": "a", "tier": "override", "zone": "b"}, result.Labels)
+	require.Equal(t, Annotations{"owner": "a", "stage": "override", "zone": "b"}, result.Annotations)
+	require.Equal(t, DependsOn{
+		"cache": {Condition: DependsOnServiceRunning},
+		"db":    {Condition: DependsOnServiceHealthy},
+		"queue": {Condition: DependsOnServiceRunning},
+	}, result.DependsOn)
+
+	require.Equal(t, env.Environment{{Name: "DB_HOST", Value: "db"}, {Name: "MODE", Value: "base"}}, baseEnvironment)
+	require.Equal(t, Labels{"team": "a", "tier": "base"}, baseLabels)
+	require.Equal(t, Annotations{"owner": "a", "stage": "base"}, baseAnnotations)
+	require.Equal(t, DependsOn{
+		"cache": {Condition: DependsOnServiceRunning},
+		"db":    {Condition: DependsOnServiceRunning},
+	}, baseDependsOn)
+}
+
+func TestLoadStack_MergesServiceEntries(t *testing.T) {
+	const listForm = `services:
+  app:
+    image: app
+    environment:
+      - DB_HOST=db
+      - MODE=base
+    labels:
+      - team=a
+      - tier=base
+    depends_on:
+      - db
+  db:
+    image: db
+    environment:
+      - DB_NAME=main
+`
+	const mapForm = `services:
+  app:
+    environment:
+      DEBUG: "1"
+      MODE: override
+    labels:
+      tier: override
+      zone: b
+    depends_on:
+      cache:
+        condition: service_started
+  cache:
+    image: cache
+    environment:
+      CACHE_SIZE: "10"
+`
+	tests := []struct {
+		name         string
+		files        map[string]string
+		paths        []string
+		expectedMode string
+		expectedTier string
+	}{
+		{
+			name:         "override file",
+			files:        map[string]string{"compose.yml": listForm, "compose.override.yml": mapForm},
+			paths:        []string{"compose.yml"},
+			expectedMode: "override",
+			expectedTier: "override",
+		},
+		{
+			name:         "several files",
+			files:        map[string]string{"compose.yml": listForm, "compose.dev.yml": mapForm},
+			paths:        []string{"compose.yml", "compose.dev.yml"},
+			expectedMode: "override",
+			expectedTier: "override",
+		},
+		{
+			name:         "several files, list form last",
+			files:        map[string]string{"compose.yml": listForm, "compose.dev.yml": mapForm},
+			paths:        []string{"compose.dev.yml", "compose.yml"},
+			expectedMode: "base",
+			expectedTier: "base",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for name, content := range tt.files {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0600))
+			}
+			var paths []string
+			for _, path := range tt.paths {
+				paths = append(paths, filepath.Join(dir, path))
+			}
+
+			stack, err := LoadStack("test", paths, true, afero.NewOsFs())
+			require.NoError(t, err)
+
+			app := stack.Services["app"]
+			require.Equal(t, env.Environment{
+				{Name: "DB_HOST", Value: "db"},
+				{Name: "DEBUG", Value: "1"},
+				{Name: "MODE", Value: tt.expectedMode},
+			}, app.Environment)
+			// The labels of a compose file are loaded as annotations
+			require.Equal(t, Annotations{"team": "a", "tier": tt.expectedTier, "zone": "b"}, app.Annotations)
+			require.Equal(t, DependsOn{
+				"cache": {Condition: DependsOnServiceRunning},
+				"db":    {Condition: DependsOnServiceRunning},
+			}, app.DependsOn)
+
+			require.Equal(t, env.Environment{{Name: "DB_NAME", Value: "main"}}, stack.Services["db"].Environment)
+			require.Equal(t, env.Environment{{Name: "CACHE_SIZE", Value: "10"}}, stack.Services["cache"].Environment)
+		})
+	}
+}
+
 func TestStack_MergeIdentityToken(t *testing.T) {
 	overrideExpiration := IdentityTokenExpiration(3600)
 	tests := []struct {

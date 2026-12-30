@@ -16,9 +16,11 @@ package model
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -794,17 +796,19 @@ func (stack *Stack) mergeServices(otherStack *Stack) *Stack {
 		if len(svc.EnvFiles) > 0 {
 			resultSvc.EnvFiles = svc.EnvFiles
 		}
+		// Merge per key so an override file only replaces the entries it declares
+		// instead of dropping everything defined in the base file.
 		if len(svc.DependsOn) > 0 {
-			resultSvc.DependsOn = svc.DependsOn
+			resultSvc.DependsOn = mergeMaps(resultSvc.DependsOn, svc.DependsOn)
 		}
 		if len(svc.Environment) > 0 {
-			resultSvc.Environment = svc.Environment
+			resultSvc.Environment = mergeEnvironment(resultSvc.Environment, svc.Environment)
 		}
 		if len(svc.Labels) > 0 {
-			resultSvc.Labels = svc.Labels
+			resultSvc.Labels = mergeMaps(resultSvc.Labels, svc.Labels)
 		}
 		if len(svc.Annotations) > 0 {
-			resultSvc.Annotations = svc.Annotations
+			resultSvc.Annotations = mergeMaps(resultSvc.Annotations, svc.Annotations)
 		}
 		if len(svc.NodeSelector) > 0 {
 			resultSvc.NodeSelector = svc.NodeSelector
@@ -830,6 +834,31 @@ func (stack *Stack) mergeServices(otherStack *Stack) *Stack {
 		}
 	}
 	return stack
+}
+
+// mergeMaps returns a new map with the entries of both maps. If a key is in both, override wins
+func mergeMaps[M ~map[string]V, V any](base, override M) M {
+	result := make(M, len(base)+len(override))
+	maps.Copy(result, base)
+	maps.Copy(result, override)
+	return result
+}
+
+// mergeEnvironment returns a new list with the variables of both lists, sorted by name.
+// If a variable is in both, override wins
+func mergeEnvironment(base, override env.Environment) env.Environment {
+	values := make(map[string]string, len(base)+len(override))
+	for _, envVar := range base {
+		values[envVar.Name] = envVar.Value
+	}
+	for _, envVar := range override {
+		values[envVar.Name] = envVar.Value
+	}
+	result := make(env.Environment, 0, len(values))
+	for _, name := range slices.Sorted(maps.Keys(values)) {
+		result = append(result, env.Var{Name: name, Value: values[name]})
+	}
+	return result
 }
 
 func (r *StackResources) IsDefaultValue() bool {
