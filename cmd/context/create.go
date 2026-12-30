@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/compose-spec/godotenv"
@@ -271,25 +272,37 @@ func (c *Command) initOktetoContext(ctx context.Context, ctxOptions *Options) er
 		ctxOptions.Namespace = userContext.User.Namespace
 	}
 
+	// These requests don't need each other's result, so they run at the same time to save round trips.
+	// Only the metadata is required: the other two log their error and the context is created without them
+	var wg sync.WaitGroup
+
+	var clusterInfo *types.ClusterInfo
+	wg.Go(func() {
+		oktetoLog.Debug("downloading okteto cluster info")
+		var err error
+		clusterInfo, err = getClusterInfo(ctx, c.OktetoClientProvider)
+		if err != nil {
+			oktetoLog.Infof("error getting cluster info: %v", err)
+		}
+	})
+
+	// once we have namespace and user identity we are able to retrieve the dynamic token for the namespace.
+	// It updates userContext, so nothing else can use userContext until wg.Wait returns
+	wg.Go(func() {
+		oktetoLog.Debug("updating okteto context token")
+		if err := c.kubetokenController.updateOktetoContextToken(userContext); err != nil {
+			// TODO: when the static token feature gets removed, we must return an error to the user here
+			oktetoLog.Infof("error updating okteto context token: %v", err)
+		}
+	})
+
 	oktetoLog.Debug("downloading okteto cluster metadata")
 	clusterMetadata, err := getClusterMetadata(ctx, ctxOptions.Namespace, c.OktetoClientProvider)
+	// wait also when the metadata fails: the other requests read the context store, which the caller can change
+	wg.Wait()
 	if err != nil {
 		oktetoLog.Infof("error getting cluster metadata: %v", err)
 		return err
-	}
-
-	oktetoLog.Debug("downloading okteto cluster info")
-	clusterInfo, err := getClusterInfo(ctx, c.OktetoClientProvider)
-	if err != nil {
-		oktetoLog.Infof("error getting cluster info: %v", err)
-	}
-
-	// once we have namespace and user identity we are able to retrieve the dynamic token for the namespace
-	oktetoLog.Debug("updating okteto context token")
-	err = c.kubetokenController.updateOktetoContextToken(userContext)
-	if err != nil {
-		// TODO: when the static token feature gets removed, we must return an error to the user here
-		oktetoLog.Infof("error updating okteto context token: %v", err)
 	}
 
 	oktetoLog.Debugf("adding okteto context to %s", config.GetKubeconfigPath())

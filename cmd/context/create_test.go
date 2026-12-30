@@ -18,18 +18,23 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/okteto/okteto/internal/test"
 	"github.com/okteto/okteto/internal/test/client"
 	"github.com/okteto/okteto/pkg/constants"
 	oktetoErrors "github.com/okteto/okteto/pkg/errors"
+	"github.com/okteto/okteto/pkg/model"
 	"github.com/okteto/okteto/pkg/okteto"
 	"github.com/okteto/okteto/pkg/types"
 	"github.com/spf13/afero"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -425,6 +430,162 @@ func TestAutoAuthWhenNotValidTokenOnlyWhenOktetoContextIsRun(t *testing.T) {
 					t.Fatalf("Not expecting error but got: %s", err.Error())
 				}
 			}
+		})
+	}
+}
+
+// slowUserClient answers the metadata and cluster info requests after a delay, each one with its own error
+type slowUserClient struct {
+	*client.FakeUserClient
+	metadataErr    error
+	clusterInfoErr error
+	delay          time.Duration
+}
+
+func (c *slowUserClient) GetClusterMetadata(ctx context.Context, ns string) (types.ClusterMetadata, error) {
+	time.Sleep(c.delay)
+	if c.metadataErr != nil {
+		return types.ClusterMetadata{}, c.metadataErr
+	}
+	return c.FakeUserClient.GetClusterMetadata(ctx, ns)
+}
+
+func (c *slowUserClient) GetClusterInfo(ctx context.Context) (*types.ClusterInfo, error) {
+	time.Sleep(c.delay)
+	if c.clusterInfoErr != nil {
+		return nil, c.clusterInfoErr
+	}
+	return c.FakeUserClient.GetClusterInfo(ctx)
+}
+
+// slowKubetokenClient answers the kubetoken request after a delay
+type slowKubetokenClient struct {
+	*client.FakeKubetokenClient
+	delay time.Duration
+}
+
+func (c *slowKubetokenClient) GetKubeToken(baseURL, namespace, target string) (types.KubeTokenResponse, error) {
+	time.Sleep(c.delay)
+	return c.FakeKubetokenClient.GetKubeToken(baseURL, namespace, target)
+}
+
+const initContextTestURL = "https://okteto.example.com"
+
+// newInitContextCommand returns a command that uses the dynamic kubetoken, with an empty kubeconfig and context store
+func newInitContextCommand(t *testing.T, users *slowUserClient, kubetoken *slowKubetokenClient) *Command {
+	t.Helper()
+
+	t.Setenv(constants.KubeConfigEnvVar, filepath.Join(t.TempDir(), "config"))
+	t.Setenv(model.OktetoUserNameEnvVar, "")
+
+	previousStore := okteto.CurrentStore
+	t.Cleanup(func() { okteto.CurrentStore = previousStore })
+	okteto.CurrentStore = &okteto.ContextStore{
+		Contexts:       map[string]*okteto.Context{initContextTestURL: {Name: initContextTestURL}},
+		CurrentContext: initContextTestURL,
+	}
+
+	user := &types.User{ID: "user-id", Token: "okteto-token", Namespace: "personal"}
+	users.FakeUserClient = client.NewFakeUsersClientWithContext(&types.UserContext{
+		User:        *user,
+		Credentials: types.Credential{Token: "static-token"},
+	})
+	users.ClusterMetadata = types.ClusterMetadata{CompanyName: "company-from-metadata", IsTrialLicense: true}
+	users.ClusterInfo = &types.ClusterInfo{CustomerName: "company-from-cluster-info", ClusterID: "cluster-id"}
+
+	cmd := newFakeContextCommand(&client.FakeOktetoClient{Users: users, KubetokenClient: kubetoken}, user, nil)
+	cmd.kubetokenController = newDynamicKubetokenController(cmd.OktetoClientProvider)
+	return cmd
+}
+
+func newDynamicTokenResponse() client.FakeKubetokenResponse {
+	return client.FakeKubetokenResponse{
+		Token: types.KubeTokenResponse{
+			TokenRequest: authenticationv1.TokenRequest{
+				Status: authenticationv1.TokenRequestStatus{Token: "dynamic-token"},
+			},
+		},
+	}
+}
+
+func Test_initOktetoContext_requestsRunAtTheSameTime(t *testing.T) {
+	users := &slowUserClient{delay: time.Second}
+	kubetoken := &slowKubetokenClient{
+		FakeKubetokenClient: client.NewFakeKubetokenClient(newDynamicTokenResponse()),
+		delay:               time.Second,
+	}
+	cmd := newInitContextCommand(t, users, kubetoken)
+
+	// synctest uses a fake clock, so the elapsed time is exact and the test doesn't really wait
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		err := cmd.initOktetoContext(t.Context(), &Options{Context: initContextTestURL, IsOkteto: true})
+
+		require.NoError(t, err)
+		require.Equal(t, time.Second, time.Since(start), "the three requests must take as long as one")
+	})
+}
+
+func Test_initOktetoContext_metadataErrorIsReturned(t *testing.T) {
+	users := &slowUserClient{metadataErr: assert.AnError}
+	kubetoken := &slowKubetokenClient{
+		FakeKubetokenClient: client.NewFakeKubetokenClient(newDynamicTokenResponse()),
+	}
+	cmd := newInitContextCommand(t, users, kubetoken)
+
+	err := cmd.initOktetoContext(t.Context(), &Options{Context: initContextTestURL, IsOkteto: true})
+
+	require.ErrorIs(t, err, assert.AnError)
+	require.False(t, okteto.GetContext().IsOkteto)
+	require.Nil(t, okteto.GetContext().Cfg)
+}
+
+func Test_initOktetoContext_storesTheResultOfEachRequest(t *testing.T) {
+	tests := []struct {
+		clusterInfoErr    error
+		name              string
+		expectedToken     string
+		expectedClusterID string
+		expectedCompany   string
+		kubetoken         client.FakeKubetokenResponse
+	}{
+		{
+			name:              "every request succeeds",
+			kubetoken:         newDynamicTokenResponse(),
+			expectedToken:     "dynamic-token",
+			expectedClusterID: "cluster-id",
+			expectedCompany:   "company-from-cluster-info",
+		},
+		{
+			name:            "cluster info error is not fatal",
+			clusterInfoErr:  assert.AnError,
+			kubetoken:       newDynamicTokenResponse(),
+			expectedToken:   "dynamic-token",
+			expectedCompany: "company-from-metadata",
+		},
+		{
+			name:              "kubetoken error is not fatal and keeps the static token",
+			kubetoken:         client.FakeKubetokenResponse{Err: assert.AnError},
+			expectedToken:     "static-token",
+			expectedClusterID: "cluster-id",
+			expectedCompany:   "company-from-cluster-info",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			users := &slowUserClient{clusterInfoErr: tt.clusterInfoErr}
+			kubetoken := &slowKubetokenClient{FakeKubetokenClient: client.NewFakeKubetokenClient(tt.kubetoken)}
+			cmd := newInitContextCommand(t, users, kubetoken)
+
+			err := cmd.initOktetoContext(t.Context(), &Options{Context: initContextTestURL, IsOkteto: true})
+
+			require.NoError(t, err)
+			okCtx := okteto.GetContext()
+			require.True(t, okCtx.IsTrial)
+			require.Equal(t, tt.expectedClusterID, okCtx.ClusterID)
+			require.Equal(t, tt.expectedCompany, okCtx.CompanyName)
+			require.Equal(t, tt.expectedToken, okCtx.Cfg.AuthInfos["user-id"].Token)
 		})
 	}
 }
