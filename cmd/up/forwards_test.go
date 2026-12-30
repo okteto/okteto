@@ -17,6 +17,8 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/okteto/okteto/internal/test"
 	"github.com/okteto/okteto/pkg/model"
@@ -205,6 +207,123 @@ func TestSSHForwards(t *testing.T) {
 			}
 			err := up.sshForwards(context.Background())
 			assert.ErrorIs(t, tc.expected, err)
+		})
+	}
+}
+
+// fakeForwarder records when each port is added and fails the first attempts of the given ports
+type fakeForwarder struct {
+	forwarder
+	failures map[int]int
+	start    time.Time
+	calls    map[int][]time.Duration
+}
+
+func (f *fakeForwarder) add(port int) error {
+	f.calls[port] = append(f.calls[port], time.Since(f.start))
+	if len(f.calls[port]) <= f.failures[port] {
+		return fmt.Errorf("port %d is already allocated", port)
+	}
+	return nil
+}
+
+func (f *fakeForwarder) Add(fwd forward.Forward) error    { return f.add(fwd.Local) }
+func (f *fakeForwarder) AddReverse(r model.Reverse) error { return f.add(r.Local) }
+
+func (*fakeForwarder) TransformLabelsToServiceName(fwd forward.Forward) (forward.Forward, error) {
+	fwd.ServiceName = "svc"
+	return fwd, nil
+}
+
+func TestAddToForwarderRetriesPortsSelectedByLabels(t *testing.T) {
+	tests := []struct {
+		name        string
+		failures    int
+		expectedErr bool
+	}{
+		{
+			name:     "adds the port once it is free",
+			failures: 1,
+		},
+		{
+			name:        "fails if the port is never free",
+			failures:    100,
+			expectedErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := &fakeForwarder{failures: map[int]int{8080: tt.failures}, start: time.Now(), calls: map[int][]time.Duration{}}
+				up := &upContext{
+					Forwarder: f,
+					Dev: &model.Dev{
+						Forward: []forward.Forward{{Local: 8080, Remote: 8080, Labels: map[string]string{"app": "api"}}},
+					},
+				}
+
+				err := addToForwarder(up)
+
+				if tt.expectedErr {
+					assert.Error(t, err)
+					return
+				}
+				assert.NoError(t, err)
+				assert.Len(t, f.calls[8080], tt.failures+1)
+			})
+		})
+	}
+}
+
+func TestAddToForwarderTiming(t *testing.T) {
+	tests := []struct {
+		failures    map[int]int
+		expected    map[int][]time.Duration
+		name        string
+		elapsed     time.Duration
+		expectedErr bool
+	}{
+		{
+			name:     "adds the ports without waiting",
+			expected: map[int][]time.Duration{8080: {0}, 8081: {0}, 9000: {0}},
+		},
+		{
+			name:     "retries only the failed port",
+			failures: map[int]int{8081: 2},
+			expected: map[int][]time.Duration{8080: {0}, 8081: {0, time.Second, 2 * time.Second}, 9000: {2 * time.Second}},
+			elapsed:  2 * time.Second,
+		},
+		{
+			name:        "gives up after the timeout",
+			failures:    map[int]int{8080: 100},
+			elapsed:     addToForwarderTimeout,
+			expectedErr: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				f := &fakeForwarder{failures: tt.failures, start: time.Now(), calls: map[int][]time.Duration{}}
+				up := &upContext{
+					Forwarder: f,
+					Dev: &model.Dev{
+						Forward: []forward.Forward{{Local: 8080, Remote: 8080}, {Local: 8081, Remote: 8081}},
+						Reverse: []model.Reverse{{Local: 9000, Remote: 9000}},
+					},
+				}
+
+				err := addToForwarder(up)
+
+				assert.Equal(t, tt.elapsed, time.Since(f.start))
+				if tt.expectedErr {
+					assert.Error(t, err)
+					return
+				}
+				assert.NoError(t, err)
+				assert.Equal(t, tt.expected, f.calls)
+			})
 		})
 	}
 }

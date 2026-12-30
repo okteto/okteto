@@ -140,13 +140,17 @@ func (up *upContext) sshForwards(ctx context.Context) error {
 }
 
 func addToForwarder(up *upContext) error {
-	ticker := time.NewTicker(1 * time.Second)
-	to := time.NewTicker(addToForwarderTimeout)
+	// the first attempt runs right away, the wait only applies between retries
+	retry := time.NewTimer(0)
+	defer retry.Stop()
+	to := time.NewTimer(addToForwarderTimeout)
+	defer to.Stop()
 	var forwardErr error
 	alreadyAdded := map[int]bool{}
 	for {
 		select {
-		case <-ticker.C:
+		case <-retry.C:
+			retry.Reset(1 * time.Second)
 			forwardErr = nil
 
 			for idx, f := range up.Dev.Forward {
@@ -162,7 +166,6 @@ func addToForwarder(up *upContext) error {
 					}
 					up.Dev.Forward[idx] = forwardWithServiceName
 					f = forwardWithServiceName
-					alreadyAdded[f.Local] = true
 				}
 				if err := up.Forwarder.Add(f); err != nil {
 					oktetoLog.Infof("could not create forward port: %s", err)
