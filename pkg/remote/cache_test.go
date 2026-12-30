@@ -24,6 +24,7 @@ import (
 	"github.com/okteto/okteto/pkg/model"
 	"github.com/spf13/afero"
 	"github.com/stretchr/testify/require"
+	"k8s.io/utils/ptr"
 )
 
 // renderTestDockerfile renders the Dockerfile of a test run from cwd
@@ -43,6 +44,15 @@ func renderTestDockerfile(t *testing.T, cwd string, params *Params) string {
 	dockerfile, err := afero.ReadFile(fs, dockerfileName)
 	require.NoError(t, err)
 	return string(dockerfile)
+}
+
+// testCaches returns a test cache with no options for each path
+func testCaches(paths ...string) []model.TestCache {
+	caches := make([]model.TestCache, 0, len(paths))
+	for _, p := range paths {
+		caches = append(caches, model.TestCache{Path: p})
+	}
+	return caches
 }
 
 func TestTestCacheFolderUsesAnAbsolutePathAsWritten(t *testing.T) {
@@ -67,7 +77,7 @@ func TestTestCachesWithoutGitAreCountedFromTheManifestFolder(t *testing.T) {
 
 	for _, cwd := range []string{app, dir} {
 		dockerfile := renderTestDockerfile(t, cwd, &Params{
-			Caches:                      []string{"node_modules"},
+			Caches:                      testCaches("node_modules"),
 			Manifest:                    &model.Manifest{Name: "movies", ManifestPath: manifestPath},
 			ContextAbsolutePathOverride: filepath.Join(app, "frontend"),
 		})
@@ -75,4 +85,33 @@ func TestTestCachesWithoutGitAreCountedFromTheManifestFolder(t *testing.T) {
 		ids := extractCacheIDs(dockerfile, []string{"node_modules"})
 		require.Equal(t, buildCmd.CacheMountID(manifestPath, "frontend/node_modules"), ids["node_modules"], cwd)
 	}
+}
+
+func TestTestCacheMountWithoutOptionsIsPrivate(t *testing.T) {
+	require.Equal(t, "type=cache,id=abc,target=/go/pkg/mod,sharing=private", testCacheMount(model.TestCache{Path: "/go/pkg/mod"}, "abc"))
+}
+
+func TestTestCacheMountCopiesTheOptions(t *testing.T) {
+	cache := model.TestCache{Path: "/go/pkg/mod", Sharing: model.CacheSharingLocked, UID: ptr.To[uint32](1000), GID: ptr.To[uint32](1001), Mode: "0775"}
+
+	require.Equal(t, "type=cache,id=go-mod,target=/go/pkg/mod,sharing=locked,uid=1000,gid=1001,mode=0775", testCacheMount(cache, "go-mod"))
+}
+
+// BuildKit keeps a separate cache for an explicit uid or gid of 0, so it must reach the mount
+func TestTestCacheMountKeepsZeroIDs(t *testing.T) {
+	cache := model.TestCache{Path: "/cache", Sharing: model.CacheSharingShared, UID: ptr.To[uint32](0), GID: ptr.To[uint32](0)}
+
+	require.Equal(t, "type=cache,id=abc,target=/cache,sharing=shared,uid=0,gid=0", testCacheMount(cache, "abc"))
+}
+
+func TestDockerfileMountsATestCacheWithItsIDAndOptions(t *testing.T) {
+	cache := model.TestCache{Path: "/go/pkg/mod", ID: "go-mod", Sharing: model.CacheSharingLocked, UID: ptr.To[uint32](1000), GID: ptr.To[uint32](1000), Mode: "0775"}
+
+	dockerfile := renderTestDockerfile(t, "/", &Params{
+		Command:  TestCommand,
+		Caches:   []model.TestCache{cache},
+		Manifest: &model.Manifest{Name: "movies"},
+	})
+
+	require.Contains(t, dockerfile, "--mount=type=cache,id=go-mod,target=/go/pkg/mod,sharing=locked,uid=1000,gid=1000,mode=0775 ")
 }

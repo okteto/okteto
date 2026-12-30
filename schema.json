@@ -1197,7 +1197,64 @@
             },
             "caches": {
               "items": {
-                "type": "string"
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[^,\\s]+$"
+                  },
+                  {
+                    "properties": {
+                      "path": {
+                        "type": "string",
+                        "pattern": "^[^,\\s]+$",
+                        "description": "Path of the folder to cache"
+                      },
+                      "id": {
+                        "type": "string",
+                        "pattern": "^[^,\\s]+$",
+                        "description": "Id of the cache. Caches with the same id share their content, including Dockerfile cache mounts with the same id. When it is not set, Okteto generates one"
+                      },
+                      "sharing": {
+                        "type": "string",
+                        "enum": [
+                          "shared",
+                          "private",
+                          "locked"
+                        ],
+                        "description": "How concurrent runs use the cache: 'shared' lets them write to it at the same time, 'private' gives each one its own copy, and 'locked' makes them wait until it is free",
+                        "default": "private"
+                      },
+                      "uid": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "User id of the owner of the cache folder. It must match the uid of the Dockerfile cache mounts that share the cache"
+                      },
+                      "gid": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Group id of the owner of the cache folder. It must match the gid of the Dockerfile cache mounts that share the cache"
+                      },
+                      "mode": {
+                        "oneOf": [
+                          {
+                            "type": "string",
+                            "pattern": "^[0-7]+$"
+                          },
+                          {
+                            "type": "integer",
+                            "minimum": 0
+                          }
+                        ],
+                        "description": "Permissions of the cache folder in octal, such as 0755. It must match the mode of the Dockerfile cache mounts that share the cache"
+                      }
+                    },
+                    "additionalProperties": false,
+                    "type": "object",
+                    "required": [
+                      "path"
+                    ]
+                  }
+                ]
               },
               "type": "array",
               "title": "caches",

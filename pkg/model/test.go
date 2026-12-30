@@ -27,7 +27,7 @@ type Test struct {
 	Commands            []TestCommand `yaml:"commands,omitempty"`
 	DependsOn           []string      `yaml:"depends_on,omitempty"`
 	Profiles            []string      `yaml:"profiles,omitempty"`
-	Caches              []string      `yaml:"caches,omitempty"`
+	Caches              []TestCache   `yaml:"caches,omitempty"`
 	Artifacts           []Artifact    `yaml:"artifacts,omitempty"`
 	Hosts               []Host        `yaml:"hosts,omitempty"`
 	SkipIfNoFileChanges bool          `yaml:"skipIfNoFileChanges,omitempty"`
@@ -67,6 +67,11 @@ func (test ManifestTests) Validate() error {
 		for _, profile := range t.Profiles {
 			if !profileNameRegex.MatchString(profile) {
 				return fmt.Errorf("test '%s' is invalid: profile '%s' must start with a letter or a number and only contain letters, numbers, '_', '.' or '-'", k, profile)
+			}
+		}
+		for _, cache := range t.Caches {
+			if err := cache.validate(); err != nil {
+				return fmt.Errorf("test '%s' is invalid: %w", k, err)
 			}
 		}
 	}

@@ -104,7 +104,7 @@ RUN /okteto/bin/okteto registrytoken install --force --log-output=json
 ARG {{ .GitCredentialsEndpointArgName }}{{ end }}
 
 RUN \
-  {{range $key, $path := .Caches }}--mount=type=cache,id={{cacheID $path}},target={{$path}},sharing=private {{end}}\
+  {{range .Caches }}--mount={{ cacheMount . }} {{end}}\
   --mount=type=secret,id=known_hosts \
   --mount=type=secret,id={{ .SSHAgentSocketArgName }},env=SSH_AUTH_SOCK \
   --mount=type=secret,id={{ .TokenSecretID }},env={{ .TokenArgName }} \
@@ -211,7 +211,7 @@ type Params struct {
 	SSHAgentPort string
 	Deployable   deployable.Entity
 	CommandFlags []string
-	Caches       []string
+	Caches       []model.TestCache
 	Hosts        []model.Host
 	// TestName is the name of the test container, passed to remote-run with --name
 	TestName string
@@ -272,7 +272,7 @@ type dockerfileTemplateProperties struct {
 	SSHAgentSocketArgName        string
 	InternalAPIIPArgName         string
 	InternalAPIIP                string
-	Caches                       []string
+	Caches                       []model.TestCache
 	TestName                     string
 	Artifacts                    []model.Artifact
 	Secrets                      []FileSecret
@@ -548,8 +548,12 @@ func (r *Runner) createDockerfile(tmpDir string, params *Params) (string, error)
 			Funcs(template.FuncMap{
 				"join":        strings.Join,
 				"commandFlag": CommandFlag,
-				"cacheID": func(cache string) string {
-					return buildCmd.CacheMountID(repo, testCacheFolder(root, testContext, cache))
+				"cacheMount": func(cache model.TestCache) string {
+					id := cache.ID
+					if id == "" {
+						id = buildCmd.CacheMountID(repo, testCacheFolder(root, testContext, cache.Path))
+					}
+					return testCacheMount(cache, id)
 				},
 			}).
 			Parse(dockerfileTemplate))

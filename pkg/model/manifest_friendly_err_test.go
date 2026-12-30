@@ -98,3 +98,15 @@ func TestUserFriendlyError_InvalidBuildSection(t *testing.T) {
     Check out the Okteto Manifest docs at: https://www.okteto.com/docs/reference/okteto-manifest`
 	assert.Equal(t, expected, friendlyErr.Error())
 }
+
+func TestUserFriendlyError_MistypedTestCacheField(t *testing.T) {
+	_, err := Read([]byte("test:\n  unit:\n    commands: [go test]\n    caches:\n      - pat: /cache\n"))
+	require.Error(t, err)
+
+	friendlyErr := NewManifestFriendlyError(err)
+
+	expected := `your Okteto Manifest is not valid, please check the following errors:
+     - line 5: field 'pat' is not a property of a 'caches' item. Did you mean "path"?
+    Check out the Okteto Manifest docs at: https://www.okteto.com/docs/reference/okteto-manifest`
+	assert.Equal(t, expected, friendlyErr.Error())
+}
