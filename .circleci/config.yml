@@ -641,24 +641,18 @@ workflows:
     jobs:
       - golangci-lint
       - build-binaries:
-          requires:
-            - "golangci-lint"
           filters:
             branches:
               ignore: *release-branch-regex
             tags:
               ignore: /.*/
       - run-unit-test:
-          requires:
-            - "golangci-lint"
           filters:
             branches:
               ignore: *release-branch-regex
             tags:
               ignore: /.*/
       - run-windows-unit-test:
-          requires:
-            - "golangci-lint"
           filters:
             branches:
               ignore: *release-branch-regex
@@ -776,6 +770,7 @@ workflows:
             - dockerhub
           requires:
             - build-binaries
+            - golangci-lint
           filters:
             branches:
               only: master
