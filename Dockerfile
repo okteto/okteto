@@ -50,7 +50,7 @@ COPY tools/ ./
 RUN --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=cache,target=/go/pkg/mod \
     CGO_ENABLED=0 go build -o /usr/local/bin/remote \
-    -ldflags "-X main.CommitString=${VERSION_STRING}" \
+    -ldflags "-s -w -X main.CommitString=${VERSION_STRING}" \
     -tags "osusergo netgo static_build" \
     ./remote/cmd/
 
@@ -58,7 +58,7 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 RUN --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=cache,target=/go/pkg/mod \
     CGO_ENABLED=0 go build -o /usr/local/bin/supervisor \
-    -ldflags "-X main.CommitString=${VERSION_STRING}" \
+    -ldflags "-s -w -X main.CommitString=${VERSION_STRING}" \
     -tags "osusergo netgo static_build" \
     ./supervisor/cmd/
 
@@ -66,6 +66,7 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 RUN --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=cache,target=/go/pkg/mod \
     CGO_ENABLED=0 go build -o /usr/local/bin/clean \
+    -ldflags "-s -w" \
     -tags "osusergo netgo static_build" \
     ./clean/
 
@@ -103,12 +104,14 @@ RUN curl -sLf --retry 3 -o helm.tar.gz \
     "https://get.helm.sh/helm-v${HELM3_VERSION}-linux-${TARGETARCH}.tar.gz" \
     && mkdir -p helm \
     && tar -C helm -xf helm.tar.gz \
-    && mv helm/linux-${TARGETARCH}/helm /usr/local/bin/helm \
-    && chmod +x /usr/local/bin/helm \
-    && cp /usr/local/bin/helm /usr/local/bin/helm3 \
+    && mkdir -p /out/helm3 \
+    && mv helm/linux-${TARGETARCH}/helm /out/helm3/helm3 \
+    && chmod +x /out/helm3/helm3 \
+    # helm is a link to helm3, so the image ships the binary once
+    && ln -s helm3 /out/helm3/helm \
     && rm -rf helm helm.tar.gz \
     # Verify binary works
-    && /usr/local/bin/helm version
+    && /out/helm3/helm version
 ARG HELM4_VERSION
 RUN curl -sLf --retry 3 -o helm.tar.gz \
     "https://get.helm.sh/helm-v${HELM4_VERSION}-linux-${TARGETARCH}.tar.gz" \
@@ -187,8 +190,8 @@ COPY --link --chmod=755 --from=certs /etc/ssl/certs /etc/ssl/certs
 # Step 2: Copy Kubernetes tools
 COPY --link --chmod=755 --from=kubectl-builder /usr/local/bin/kubectl /usr/local/bin/kubectl
 COPY --link --chmod=755 --from=kustomize-builder /usr/local/bin/kustomize /usr/local/bin/kustomize
-COPY --link --chmod=755 --from=helm-builder /usr/local/bin/helm /usr/local/bin/helm
-COPY --link --chmod=755 --from=helm-builder /usr/local/bin/helm3 /usr/local/bin/helm3
+# Copy the directory: copying helm by name would follow the link and duplicate the binary
+COPY --link --chmod=755 --from=helm-builder /out/helm3/ /usr/local/bin/
 COPY --link --chmod=755 --from=helm-builder /usr/local/bin/helm4 /usr/local/bin/helm4
 
 # Step 3: Copy Okteto CLI and credential helper
