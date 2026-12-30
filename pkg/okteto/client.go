@@ -174,7 +174,7 @@ func newOktetoHttpClient(contextName, token, oktetoUrlPath string, noProxy bool)
 			TokenType: "Bearer"},
 	)
 
-	sslTransportOption := &oktetoHttp.SSLTransportOption{}
+	sslTransportOption := &oktetoHttp.SSLTransportOption{NoProxy: noProxy}
 
 	if serverName != "" {
 		sslTransportOption.ServerName = serverName
@@ -185,13 +185,12 @@ func newOktetoHttpClient(contextName, token, oktetoUrlPath string, noProxy bool)
 
 	if insecureSkipTLSVerify {
 		ctxHttpClient = oktetoHttp.InsecureHTTPClient()
+		if transport, ok := ctxHttpClient.Transport.(*http.Transport); ok && noProxy {
+			transport.Proxy = nil
+		}
 	} else if cert, err := GetContextCertificate(); err == nil {
 		sslTransportOption.Certs = []*x509.Certificate{cert}
 		ctxHttpClient = oktetoHttp.StrictSSLHTTPClient(sslTransportOption)
-	}
-
-	if transport, ok := ctxHttpClient.Transport.(*http.Transport); ok && noProxy {
-		transport.Proxy = nil
 	}
 
 	ctx := contextWithOauth2HttpClient(context.Background(), ctxHttpClient)

@@ -85,14 +85,19 @@ func StrictSSLTransport(opts *SSLTransportOption) *http.Transport {
 
 	transport := DefaultTransport()
 	transport.TLSClientConfig.RootCAs = pool
+	if opts.NoProxy {
+		transport.Proxy = nil
+	}
 
 	transport.DialTLSContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		// each connection has its own config, so the server name of one is never used for another
+		tlsConfig := transport.TLSClientConfig.Clone()
 		if toIntercept.ShouldInterceptAddr(addr) && opts.ServerName != "" {
 			host, _, err := net.SplitHostPort(addr)
 			if err != nil {
 				return nil, err
 			}
-			transport.TLSClientConfig.ServerName = host
+			tlsConfig.ServerName = host
 			addr = opts.ServerName
 		}
 
@@ -100,7 +105,7 @@ func StrictSSLTransport(opts *SSLTransportOption) *http.Transport {
 		if tlsDial == nil {
 			tlsDial = DefaultTLSDial
 		}
-		tlsConn, err := tlsDial("tcp", addr, transport.TLSClientConfig)
+		tlsConn, err := tlsDial("tcp", addr, tlsConfig)
 		if err != nil {
 			return nil, fmt.Errorf("tcp dial failed for %s: %w", addr, err)
 		}

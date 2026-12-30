@@ -15,12 +15,25 @@ package okteto
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/pem"
+	"math/big"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/okteto/okteto/pkg/config"
 	"github.com/okteto/okteto/pkg/constants"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/oauth2"
@@ -254,6 +267,111 @@ func TestNewOktetoHttpClientWithoutProxyIgnoresTheProxyEnvVars(t *testing.T) {
 	transport := newTestOktetoHttpClientTransport(t, true)
 
 	require.Nil(t, transport.Proxy)
+}
+
+func TestNewOktetoHttpClientWithoutProxyKeepsTheProxyOfTheOtherClients(t *testing.T) {
+	transport := newTestOktetoHttpClientTransport(t, false)
+
+	withoutProxy := newTestOktetoHttpClientTransport(t, true)
+
+	require.Nil(t, withoutProxy.Proxy)
+	require.NotNil(t, transport.Proxy)
+}
+
+func TestNewOktetoHttpClientWithoutProxyIgnoresTheProxyEnvVarsInInsecureMode(t *testing.T) {
+	original := insecureSkipTLSVerify
+	insecureSkipTLSVerify = true
+	t.Cleanup(func() { insecureSkipTLSVerify = original })
+
+	transport := newTestOktetoHttpClientTransport(t, true)
+
+	require.True(t, transport.TLSClientConfig.InsecureSkipVerify)
+	require.Nil(t, transport.Proxy)
+}
+
+// testAPI is an Okteto API with its own self-signed certificate, which counts its connections
+type testAPI struct {
+	*httptest.Server
+	connections atomic.Int32
+}
+
+func startTestAPI(t *testing.T) *testAPI {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		NotAfter:     time.Now().Add(time.Hour),
+		IPAddresses:  []net.IP{net.IPv4(127, 0, 0, 1)},
+	}
+	cert, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
+	require.NoError(t, err)
+
+	api := &testAPI{}
+	api.Server = httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	api.EnableHTTP2 = true
+	api.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{cert}, PrivateKey: key}}} // skipcq: GSC-G402
+	api.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			api.connections.Add(1)
+		}
+	}
+	api.StartTLS()
+	t.Cleanup(api.Close)
+	return api
+}
+
+// useTestAPIContexts creates a context for each API, with its certificate
+func useTestAPIContexts(t *testing.T, apis ...*testAPI) {
+	t.Helper()
+	t.Setenv(constants.OktetoFolderEnvVar, t.TempDir())
+	require.NoError(t, os.MkdirAll(filepath.Dir(config.GetOktetoContextsStorePath()), 0700))
+	require.NoError(t, os.WriteFile(config.GetOktetoContextsStorePath(), []byte("{}"), 0600))
+	original := CurrentStore
+	t.Cleanup(func() { CurrentStore = original })
+	CurrentStore = &ContextStore{Contexts: map[string]*Context{}}
+	for _, api := range apis {
+		cert := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: api.Certificate().Raw})
+		CurrentStore.Contexts[api.URL] = &Context{Name: api.URL, Certificate: base64.StdEncoding.EncodeToString(cert)}
+	}
+}
+
+// requestTestAPI sends a request to the API with a new client for the current context
+func requestTestAPI(t *testing.T, api *testAPI) error {
+	t.Helper()
+	httpClient, u, err := newOktetoHttpClient(api.URL, "token", "graphql", false)
+	require.NoError(t, err)
+	resp, err := httpClient.Get(u)
+	if err != nil {
+		return err
+	}
+	return resp.Body.Close()
+}
+
+func TestNewOktetoHttpClientReusesTheConnectionWithTheContextCertificate(t *testing.T) {
+	api := startTestAPI(t)
+	useTestAPIContexts(t, api)
+	CurrentStore.CurrentContext = api.URL
+
+	require.NoError(t, requestTestAPI(t, api))
+	require.NoError(t, requestTestAPI(t, api))
+
+	require.Equal(t, int32(1), api.connections.Load())
+}
+
+func TestNewOktetoHttpClientUsesTheCertificateOfTheNewContext(t *testing.T) {
+	first := startTestAPI(t)
+	second := startTestAPI(t)
+	useTestAPIContexts(t, first, second)
+
+	CurrentStore.CurrentContext = first.URL
+	require.NoError(t, requestTestAPI(t, first))
+	CurrentStore.CurrentContext = second.URL
+	require.NoError(t, requestTestAPI(t, second))
+
+	// the first API isn't trusted with the certificate of the second one, even with a connection already open
+	var verificationErr *tls.CertificateVerificationError
+	require.ErrorAs(t, requestTestAPI(t, first), &verificationErr)
 }
 
 func TestWithoutProxy(t *testing.T) {
