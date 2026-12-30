@@ -105,6 +105,29 @@ test:
         mode: "0755"`,
 		},
 		{
+			name: "valid user formats",
+			manifest: `
+test:
+  name:
+    user: node
+    commands: [npm test]
+  id:
+    user: 1000
+    commands: [npm test]
+  group:
+    user: 1000:1000
+    commands: [npm test]`,
+		},
+		{
+			name: "invalid - user with spaces",
+			manifest: `
+test:
+  invalid:
+    user: node app
+    commands: [npm test]`,
+			expectErr: true,
+		},
+		{
 			name: "invalid - cache without path",
 			manifest: `
 test:

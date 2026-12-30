@@ -38,6 +38,7 @@ func renderTestDockerfile(t *testing.T, cwd string, params *Params) string {
 		ioCtrl:               io.NewIOController(),
 		generateSocketName:   fakeNameGenerator{name: "okteto-socket.sock"}.GenerateName,
 	}
+	params.Command = TestCommand
 	params.DockerfileName = "Dockerfile.test"
 	dockerfileName, err := rdc.createDockerfile("/test", params)
 	require.NoError(t, err)

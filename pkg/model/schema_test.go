@@ -222,7 +222,7 @@ func Test_getStructKeys(t *testing.T) {
 				"model.StorageResource":             {"size", "class"},
 				"model.Sync":                        {"folders", "rescanInterval", "compression", "verbose"},
 				"model.SyncFolder":                  {"localPath", "remotePath"},
-				"model.Test":                        {"image", "context", "commands", "depends_on", "profiles", "caches", "artifacts", "hosts", "skipIfNoFileChanges"},
+				"model.Test":                        {"image", "context", "commands", "depends_on", "profiles", "caches", "artifacts", "hosts", "skipIfNoFileChanges", "user"},
 				"model.TestCache":                   {"path", "id", "sharing", "uid", "gid", "mode"},
 				"model.TestCommand":                 {"name", "command"},
 				"model.Timeout":                     {"default", "resources"},

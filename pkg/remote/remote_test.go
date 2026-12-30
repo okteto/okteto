@@ -737,11 +737,27 @@ COPY --from=runner /etc/.oktetocachekey .oktetocachekey
 				dockerfileContent: `
 FROM ghcr.io/okteto/okteto:master as okteto-cli
 
-FROM test-image as runner
+FROM test-image as base
 
+FROM base as setup
+
+WORKDIR /okteto/setup
 USER 0
+ARG OKTETO_TLS_CERT_BASE64
+RUN mkdir -p /etc/ssl/certs/
+RUN echo "$OKTETO_TLS_CERT_BASE64" | base64 -d > /etc/ssl/certs/okteto.crt
+RUN --mount=type=bind,target=/okteto/context \
+  mkdir src && \
+  cp -a /okteto/context/. src/ && \
+  chown -Rh "$(stat -c %u:%g .)" src
+
+FROM base as runner
+
+COPY --from=setup /etc/ssl/certs/okteto.crt /etc/ssl/certs/okteto.crt
+COPY --from=setup /okteto/setup/ /okteto/
+WORKDIR /okteto/src
 ENV PATH="${PATH}:/okteto/bin"
-COPY --from=okteto-cli /usr/local/bin/* /okteto/bin/
+COPY --chmod=777 --from=okteto-cli /usr/local/bin/* /okteto/bin/
 
 
 ENV OKTETO_DEPLOY_REMOTE true
@@ -754,11 +770,6 @@ ARG OKTETO_DEPLOYABLE
 ARG GITHUB_REPOSITORY
 ARG BUILDKIT_HOST
 ARG OKTETO_REGISTRY_URL
-RUN mkdir -p /etc/ssl/certs/
-RUN echo "$OKTETO_TLS_CERT_BASE64" | base64 -d > /etc/ssl/certs/okteto.crt
-
-COPY . /okteto/src
-WORKDIR /okteto/src
 
 
 ENV OKTETO_BUILD_SVC2_IMAGE="TWO_VALUE"
@@ -786,21 +797,21 @@ ARG OKTETO_GIT_COMMIT
 ARG OKTETO_GIT_BRANCH
 ARG OKTETO_INVALIDATE_CACHE
 
-RUN echo "$OKTETO_INVALIDATE_CACHE" > /etc/.oktetocachekey
-RUN /okteto/bin/okteto registrytoken install --force --log-output=json
-RUN /okteto/bin/okteto git-credential install --system --log-output=plain || true
+RUN [ -w "$HOME" ] || export HOME=/tmp; /okteto/bin/okteto registrytoken install --force --log-output=json
+RUN [ -w "$HOME" ] || export HOME=/tmp; /okteto/bin/okteto git-credential install --system --log-output=plain || /okteto/bin/okteto git-credential install --global --log-output=plain || true
 ARG OKTETO_GIT_CREDENTIALS_ENDPOINT
 
 RUN \
   \
-  --mount=type=secret,id=known_hosts \
+  --mount=type=secret,id=known_hosts,mode=0444 \
   --mount=type=secret,id=OKTETO_SSH_AGENT_SOCKET,env=SSH_AUTH_SOCK \
   --mount=type=secret,id=OKTETO_REMOTE_RUN_TOKEN,env=OKTETO_TOKEN \
   --mount=type=secret,id=OKTETO_REMOTE_RUN_FLAGS,env=OKTETO_REMOTE_RUN_FLAGS \
-  mkdir -p $HOME/.ssh && echo "UserKnownHostsFile=/run/secrets/known_hosts $HOME/.ssh/known_hosts" >> $HOME/.ssh/config && \
+  [ -w "$HOME" ] || export HOME=/tmp; mkdir -p $HOME/.ssh && echo "UserKnownHostsFile=/run/secrets/known_hosts $HOME/.ssh/known_hosts" >> $HOME/.ssh/config && \
   eval "set -- $OKTETO_REMOTE_RUN_FLAGS" && unset OKTETO_REMOTE_RUN_FLAGS && \
-  /okteto/bin/okteto remote-run test --log-output=json --server-name="$INTERNAL_SERVER_NAME" "$@" || true
+  { /okteto/bin/okteto remote-run test --log-output=json --server-name="$INTERNAL_SERVER_NAME" "$@" || true; }
 
+USER 0
 RUN mkdir -p /okteto/artifacts
 
 RUN if [ -e /okteto/src/coverage.txt ]; then \
@@ -958,6 +969,7 @@ func TestDockerfileWithCache(t *testing.T) {
 	manifest := &model.Manifest{Name: "test-manifest"}
 	dockerfileName, err := rdc.createDockerfile("/test", &Params{
 		Caches:         testCaches(caches...),
+		Command:        TestCommand,
 		DockerfileName: "myDockerfile",
 		TestName:       "unit-test",
 		Manifest:       manifest,
@@ -996,6 +1008,29 @@ func TestDockerfileKeepsTheTestNameInTheRemoteRunCommand(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Contains(t, string(dockerfile), `remote-run test --log-output=json --server-name="$INTERNAL_SERVER_NAME" --name 'my test' "$@" || true`)
+}
+
+func TestDockerfileOfATestKeepsTheUserOfTheImage(t *testing.T) {
+	dockerfile := renderTestDockerfile(t, "/", &Params{BaseImage: "test-image", Manifest: &model.Manifest{Name: "test"}})
+
+	untilTheCommands, _, _ := strings.Cut(stage(dockerfile, "base")+stage(dockerfile, "runner"), "remote-run")
+	require.NotContains(t, untilTheCommands, "\nUSER ")
+}
+
+func TestDockerfileOfATestRunsAsItsUser(t *testing.T) {
+	dockerfile := renderTestDockerfile(t, "/", &Params{BaseImage: "test-image", User: "1000:1000", Manifest: &model.Manifest{Name: "test"}})
+
+	require.Contains(t, stage(dockerfile, "base"), "USER 1000:1000\n")
+	require.Regexp(t, `^\s*WORKDIR /okteto/setup\s+USER 0\n`, stage(dockerfile, "setup"))
+	untilTheCommands, _, _ := strings.Cut(stage(dockerfile, "runner"), "remote-run")
+	require.NotContains(t, untilTheCommands, "\nUSER ")
+}
+
+// stage returns the instructions of a stage of a Dockerfile
+func stage(dockerfile, name string) string {
+	_, after, _ := strings.Cut(dockerfile, " as "+name+"\n")
+	instructions, _, _ := strings.Cut(after, "\nFROM ")
+	return instructions
 }
 
 // testGitCredentialsEndpoint is the URL Okteto gives the Git credential helper in these tests

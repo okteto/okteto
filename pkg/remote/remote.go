@@ -54,14 +54,47 @@ const (
 	// DestroyCommand is the command to destroy a dev environment remotely
 	DestroyCommand         = "destroy"
 	oktetoDockerignoreName = ".oktetodeployignore"
-	dockerfileTemplate     = `
-FROM {{ .OktetoCLIImage }} as okteto-cli
 
+	// dockerfileTemplate runs deploy and destroy as root, and a test as the user of its image or the one it sets. The user
+	// of an image isn't known here and USER can't go back to it, so what a test needs from root is done in setup, and
+	// runner doesn't switch to root until the commands end.
+	//   - WORKDIR gives a new folder to the user of the stage: that's how setup knows who the source code is for. It can't
+	//     be /okteto/src, which an image can already have, as the default one does.
+	//   - A user without a home folder it can write to gets /tmp.
+	//   - remote-run replaces the helm binary when the cluster uses Helm 4, so the user needs to write to the binaries.
+	//   - Only a failure of remote-run is ignored, because its output tells if the test fails.
+	dockerfileTemplate = `
+{{- $test := eq .Command "test" }}
+{{- $home := "" }}{{ if $test }}{{ $home = "[ -w \"$HOME\" ] || export HOME=/tmp; " }}{{ end }}
+FROM {{ .OktetoCLIImage }} as okteto-cli
+{{ if $test }}
+FROM {{ .UserRunnerImage }} as base
+{{ if .User }}
+USER {{ .User }}
+{{ end }}
+FROM base as setup
+
+WORKDIR /okteto/setup
+USER 0
+ARG {{ .TlsCertBase64ArgName }}
+RUN mkdir -p /etc/ssl/certs/
+RUN echo "${{ .TlsCertBase64ArgName }}" | base64 -d > /etc/ssl/certs/okteto.crt
+RUN --mount=type=bind,target=/okteto/context \
+  mkdir src && \
+  cp -a /okteto/context/. src/ && \
+  chown -Rh "$(stat -c %u:%g .)" src
+
+FROM base as runner
+
+COPY --from=setup /etc/ssl/certs/okteto.crt /etc/ssl/certs/okteto.crt
+COPY --from=setup /okteto/setup/ /okteto/
+WORKDIR /okteto/src
+{{ else }}
 FROM {{ .UserRunnerImage }} as runner
 
 USER 0
-ENV PATH="${PATH}:/okteto/bin"
-COPY --from=okteto-cli /usr/local/bin/* /okteto/bin/
+{{ end }}ENV PATH="${PATH}:/okteto/bin"
+COPY {{ if $test }}--chmod=777 {{ end }}--from=okteto-cli /usr/local/bin/* /okteto/bin/
 
 
 ENV {{ .RemoteDeployEnvVar }} true
@@ -74,12 +107,12 @@ ARG {{ .OktetoDeployable }}
 ARG {{ .GitHubRepositoryArgName }}
 ARG {{ .BuildKitHostArgName }}
 ARG {{ .OktetoRegistryURLArgName }}
-RUN mkdir -p /etc/ssl/certs/
+{{ if not $test }}RUN mkdir -p /etc/ssl/certs/
 RUN echo "${{ .TlsCertBase64ArgName }}" | base64 -d > /etc/ssl/certs/okteto.crt
 
 COPY . /okteto/src
 WORKDIR /okteto/src
-
+{{ end }}
 {{range $key, $val := .OktetoBuildEnvVars }}
 ENV {{$key}}={{$val}}
 {{end}}
@@ -98,25 +131,26 @@ ARG {{ .GitCommitArgName }}
 ARG {{ .GitBranchArgName }}
 ARG {{ .InvalidateCacheArgName }}
 
-RUN echo "${{ .InvalidateCacheArgName }}" > /etc/.oktetocachekey
-RUN /okteto/bin/okteto registrytoken install --force --log-output=json
-{{ if .InstallGitCredentialHelper }}RUN /okteto/bin/okteto git-credential install --system --log-output=plain || true
+{{ if not $test }}RUN echo "${{ .InvalidateCacheArgName }}" > /etc/.oktetocachekey
+{{ end }}RUN {{ $home }}/okteto/bin/okteto registrytoken install --force --log-output=json
+{{ if .InstallGitCredentialHelper }}RUN {{ $home }}/okteto/bin/okteto git-credential install --system --log-output=plain{{ if $test }} || /okteto/bin/okteto git-credential install --global --log-output=plain{{ end }} || true
 ARG {{ .GitCredentialsEndpointArgName }}{{ end }}
 
 RUN \
   {{range .Caches }}--mount={{ cacheMount . }} {{end}}\
-  --mount=type=secret,id=known_hosts \
+  --mount=type=secret,id=known_hosts{{ if $test }},mode=0444{{ end }} \
   --mount=type=secret,id={{ .SSHAgentSocketArgName }},env=SSH_AUTH_SOCK \
   --mount=type=secret,id={{ .TokenSecretID }},env={{ .TokenArgName }} \
   --mount=type=secret,id={{ .CommandFlagsSecretID }},env={{ .CommandFlagsSecretID }} \
 {{- range .Secrets }}
   --mount=type=secret,id={{ .ID }} \
 {{- end }}
-  mkdir -p $HOME/.ssh && echo "UserKnownHostsFile=/run/secrets/known_hosts $HOME/.ssh/known_hosts" >> $HOME/.ssh/config && \
+  {{ $home }}mkdir -p $HOME/.ssh && echo "UserKnownHostsFile=/run/secrets/known_hosts $HOME/.ssh/known_hosts" >> $HOME/.ssh/config && \
   eval "set -- ${{ .CommandFlagsSecretID }}" && unset {{ .CommandFlagsSecretID }} && \
-  /okteto/bin/okteto remote-run {{ .Command }} --log-output=json --server-name="${{ .InternalServerName }}"{{ if .TestName }} {{ commandFlag "name" .TestName }}{{ end }} "$@"{{ if eq .Command "test" }} || true{{ end }}
+  {{ if $test }}{ {{ end }}/okteto/bin/okteto remote-run {{ .Command }} --log-output=json --server-name="${{ .InternalServerName }}"{{ if .TestName }} {{ commandFlag "name" .TestName }}{{ end }} "$@"{{ if $test }} || true; }{{ end }}
 
-{{ if gt (len .Artifacts) 0 -}}
+{{ if $test -}}
+USER 0
 RUN mkdir -p /okteto/artifacts
 {{ end -}}
 {{range $key, $artifact := .Artifacts }}
@@ -127,7 +161,7 @@ RUN if [ -e /okteto/src/{{$artifact.Path}} ]; then \
 {{end}}
 
 FROM scratch
-{{ if gt (len .Artifacts) 0 -}}
+{{ if $test -}}
 COPY --from=runner /okteto/artifacts/ /
 {{ else -}}
 COPY --from=runner /etc/.oktetocachekey .oktetocachekey
@@ -215,6 +249,8 @@ type Params struct {
 	Hosts        []model.Host
 	// TestName is the name of the test container, passed to remote-run with --name
 	TestName string
+	// User is the user the commands of a test run as. When it's empty, they run as the user of the image
+	User string
 	// IgnoreRules are the ignoring rules added to this build execution.
 	// Rules follow the .dockerignore syntax as defined in:
 	// https://docs.docker.com/build/building/context/#syntax
@@ -274,6 +310,7 @@ type dockerfileTemplateProperties struct {
 	InternalAPIIP                string
 	Caches                       []model.TestCache
 	TestName                     string
+	User                         string
 	Artifacts                    []model.Artifact
 	Secrets                      []FileSecret
 	// GitCredentialsEndpointArgName is the URL the Git credential helper gets the credentials from.
@@ -586,6 +623,7 @@ func (r *Runner) createDockerfile(tmpDir string, params *Params) (string, error)
 		Command:                       params.Command,
 		Caches:                        params.Caches,
 		TestName:                      params.TestName,
+		User:                          params.User,
 		Artifacts:                     params.Artifacts,
 		SSHAgentHostname:              params.SSHAgentHostname,
 		SSHAgentHostnameArgName:       constants.OktetoSshAgentHostnameEnvVar,

@@ -427,6 +427,7 @@ func doRun(ctx context.Context, servicesToTest []string, options *Options, ioCtr
 		}
 		params := &remote.Params{
 			BaseImage:           test.Image,
+			User:                test.User,
 			ManifestPathFlag:    options.ManifestPathFlag,
 			TemplateName:        "dockerfile",
 			CommandFlags:        commandFlags,

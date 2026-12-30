@@ -180,6 +180,21 @@ func (test) JSONSchema() *jsonschema.Schema {
 		Description: withManifestRefDocLink("The base image used to run your test.", "image-string-optional-1"),
 	})
 
+	testProps.Set("user", &jsonschema.Schema{
+		Title:       "user",
+		Description: withManifestRefDocLink("The user the commands run as: a name or an id, with an optional group, such as node, 1000 or 1000:1000. By default, the user of the image.", "test"),
+		OneOf: []*jsonschema.Schema{
+			{
+				Type:    &jsonschema.Type{Types: []string{"string"}},
+				Pattern: `^\S+$`,
+			},
+			{
+				Type:    &jsonschema.Type{Types: []string{"integer"}},
+				Minimum: "0",
+			},
+		},
+	})
+
 	testProps.Set("skipIfNoFileChanges", &jsonschema.Schema{
 		Type:        &jsonschema.Type{Types: []string{"boolean"}},
 		Title:       "skipIfNoFileChanges",

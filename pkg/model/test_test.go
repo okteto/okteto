@@ -156,6 +156,44 @@ func TestValidateRejectsInvalidProfiles(t *testing.T) {
 	}
 }
 
+func TestReadTestUser(t *testing.T) {
+	manifest := []byte(`
+test:
+  name:
+    user: node
+    commands: [npm test]
+  id:
+    user: 1000
+    commands: [npm test]
+  image:
+    commands: [npm test]`)
+
+	m, err := Read(manifest)
+	require.NoError(t, err)
+	require.Equal(t, "node", m.Test["name"].User)
+	require.Equal(t, "1000", m.Test["id"].User)
+	require.Empty(t, m.Test["image"].User)
+	require.NoError(t, m.Test.Validate())
+}
+
+func TestExpandEnvVarsResolvesTheUserOfATest(t *testing.T) {
+	t.Setenv("TEST_USER", "node")
+	test := &Test{Image: "node:22", User: "${TEST_USER}"}
+
+	require.NoError(t, test.expandEnvVars())
+	require.Equal(t, "node", test.User)
+}
+
+func TestValidateRejectsAUserWithSpaces(t *testing.T) {
+	for _, user := range []string{"node app", "node\nRUN id", " "} {
+		t.Run(user, func(t *testing.T) {
+			test := ManifestTests{"one": {User: user, Commands: []TestCommand{{Command: "npm test"}}}}
+
+			require.ErrorIs(t, test.Validate(), ErrInvalidTestUser)
+		})
+	}
+}
+
 func TestReadTestProfiles(t *testing.T) {
 	manifest := []byte(`
 test:

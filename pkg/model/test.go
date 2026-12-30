@@ -31,6 +31,9 @@ type Test struct {
 	Artifacts           []Artifact    `yaml:"artifacts,omitempty"`
 	Hosts               []Host        `yaml:"hosts,omitempty"`
 	SkipIfNoFileChanges bool          `yaml:"skipIfNoFileChanges,omitempty"`
+	// User is the user the commands run as, such as in the USER of a Dockerfile. When it's empty, they run as the user
+	// of the image
+	User string `yaml:"user,omitempty"`
 }
 
 type Host struct {
@@ -44,6 +47,8 @@ var (
 	ErrHostMalformed   = fmt.Errorf("host is malformed")
 	ErrInvalidHostName = fmt.Errorf("invalid hostname")
 	ErrInvalidIp       = fmt.Errorf("invalid ip")
+
+	ErrInvalidTestUser = fmt.Errorf("user cannot contain spaces")
 
 	// profileNameRegex is the format of the profile names, the same as in Docker Compose
 	// but also allowing single-character names. It keeps commas out of the names, as the
@@ -69,6 +74,9 @@ func (test ManifestTests) Validate() error {
 				return fmt.Errorf("test '%s' is invalid: profile '%s' must start with a letter or a number and only contain letters, numbers, '_', '.' or '-'", k, profile)
 			}
 		}
+		if strings.ContainsAny(t.User, " \t\r\n") {
+			return fmt.Errorf("test '%s' is invalid: %w", k, ErrInvalidTestUser)
+		}
 		for _, cache := range t.Caches {
 			if err := cache.validate(); err != nil {
 				return fmt.Errorf("test '%s' is invalid: %w", k, err)
@@ -86,7 +94,8 @@ func (test *Test) expandEnvVars() error {
 			return err
 		}
 	}
-	return nil
+	test.User, err = env.ExpandEnv(test.User)
+	return err
 }
 
 func (t *Test) UnmarshalYAML(unmarshal func(interface{}) error) error {
