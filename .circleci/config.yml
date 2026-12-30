@@ -44,6 +44,35 @@ executors:
       OKTETO_NAMESPACE_PREFIX: integration
       OKTETO_SKIP_CLUSTER_CLI_VERSION: true
 
+commands:
+  install-kubectl-and-helm-windows:
+    description: Install kubectl and helm with Chocolatey. Fails the step if any of them can't be installed
+    parameters:
+      kubectl-version:
+        description: Version of kubectl to install
+        type: string
+        default: 1.36.8
+      helm-version:
+        description: Version of helm to install. Empty installs the latest one
+        type: string
+        default: ""
+    steps:
+      - run:
+          name: Install kubectl and helm
+          # choco can exit with 0 without installing anything, so check that each tool is there too
+          command: |
+            go version
+            function Install-ChocoPackage($tool) {
+              choco install @args -y
+              if ($LASTEXITCODE -ne 0 -or -not (Get-Command $tool -ErrorAction SilentlyContinue)) {
+                Write-Host "ERROR: Chocolatey did not install $tool, so the e2e tests have not run."
+                Write-Host "5xx errors or timeouts above mean that Chocolatey, or the site it downloads from, is down. Check https://status.chocolatey.org and rerun the job later."
+                exit 1
+              }
+            }
+            Install-ChocoPackage kubectl kubernetes-cli --version << parameters.kubectl-version >>
+            Install-ChocoPackage helm kubernetes-helm<<# parameters.helm-version >> --version << parameters.helm-version >><</ parameters.helm-version >>
+
 jobs:
   golangci-lint:
     executor: golang-ci
@@ -382,12 +411,8 @@ jobs:
             - v5-pkg-cache-windows-1-15-{{ checksum "go.sum" }}
       - attach_workspace:
           at: .\artifacts
-      - run:
-          name: Install kubectl and helm
-          command: |
-            go version
-            choco install kubernetes-cli -y
-            choco install kubernetes-helm --version 3.16.4 -y
+      - install-kubectl-and-helm-windows:
+          helm-version: 3.16.4
       - run:
           name: Run deploy integration tests
           environment:
@@ -418,12 +443,7 @@ jobs:
             - v5-pkg-cache-windows-1-15-{{ checksum "go.sum" }}
       - attach_workspace:
           at: .\artifacts
-      - run:
-          name: Install kubectl and helm
-          command: |
-            go version
-            choco install kubernetes-cli -y
-            choco install kubernetes-helm -y
+      - install-kubectl-and-helm-windows
       - run:
           name: Run okteto test integration tests
           environment:
@@ -454,12 +474,7 @@ jobs:
             - v5-pkg-cache-windows-1-15-{{ checksum "go.sum" }}
       - attach_workspace:
           at: .\artifacts
-      - run:
-          name: Install kubectl and helm
-          command: |
-            go version
-            choco install kubernetes-cli -y
-            choco install kubernetes-helm -y
+      - install-kubectl-and-helm-windows
       - run:
           name: Run up integration tests
           environment:
@@ -490,12 +505,7 @@ jobs:
             - v5-pkg-cache-windows-1-15-{{ checksum "go.sum" }}
       - attach_workspace:
           at: .\artifacts
-      - run:
-          name: Install kubectl and helm
-          command: |
-            go version
-            choco install kubernetes-cli -y
-            choco install kubernetes-helm -y
+      - install-kubectl-and-helm-windows
       - run:
           name: Run gateway integration tests
           environment:
