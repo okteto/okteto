@@ -697,12 +697,25 @@ func withoutShellPrefix(test HealtcheckTest) HealtcheckTest {
 	return test
 }
 
+func isLocalHealthcheckHost(host string) bool {
+	switch strings.ToLower(host) {
+	case "localhost", "127.0.0.1", "0.0.0.0", "::1", "::":
+		return true
+	default:
+		return false
+	}
+}
+
+func isAllowedCurlTrailingTokens(tokens []string) bool {
+	return len(tokens) == 0 || slices.Equal(tokens, []string{"||", "exit", "1"})
+}
+
 func translateHealtcheckCurlToHTTP(healthcheck *HealthCheck) {
-	// Join and then split the strings by space to ensure that
+	// Join and then split the strings by whitespace to ensure that
 	// each element in the string slice is a contiguous string with
 	// no spaces.
 	s := strings.Join(withoutShellPrefix(healthcheck.Test), " ")
-	testStrings := strings.Split(s, " ")
+	testStrings := strings.Fields(s)
 
 	minTestStrings := 2
 	// There should be at least two strings, the curl binary and url.
@@ -715,8 +728,10 @@ func translateHealtcheckCurlToHTTP(healthcheck *HealthCheck) {
 	}
 
 	var checkURL *url.URL
+	urlIdx := -1
 	isHTTPS := false
-	for _, possibleURL := range testStrings[1:] {
+	for i := 1; i < len(testStrings); i++ {
+		possibleURL := testStrings[i]
 		if possibleURL == "-f" || possibleURL == "--fail" {
 			continue
 		}
@@ -734,12 +749,13 @@ func translateHealtcheckCurlToHTTP(healthcheck *HealthCheck) {
 			isHTTPS = strings.EqualFold(u.Scheme, "https")
 		}
 		checkURL = u
+		urlIdx = i
 		break
 	}
 
-	// The HTTP probe has no scheme, so it would send plain HTTP to an HTTPS
-	// endpoint. Keep the curl command instead.
-	if checkURL == nil || isHTTPS {
+	// Keep the curl command as exec if the probe cannot be represented losslessly
+	// by an HTTPGet probe (HTTPS, non-local host, or extra flags/shell logic).
+	if checkURL == nil || isHTTPS || !isLocalHealthcheckHost(checkURL.Hostname()) || !isAllowedCurlTrailingTokens(testStrings[urlIdx+1:]) {
 		return
 	}
 
@@ -752,12 +768,7 @@ func translateHealtcheckCurlToHTTP(healthcheck *HealthCheck) {
 		return
 	}
 
-	var path string
-	if checkURL.Path == "" {
-		path = "/"
-	} else {
-		path = checkURL.Path
-	}
+	path := checkURL.RequestURI()
 
 	healthcheck.HTTP = &HTTPHealtcheck{Path: path, Port: int32(port)}
 	healthcheck.Test = make(HealtcheckTest, 0)
