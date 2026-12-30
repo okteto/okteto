@@ -182,6 +182,11 @@ jobs:
             go mod download
             go version
             go test ./...
+      - save_cache:
+          key: v5-pkg-cache-windows-1-15-{{ checksum "go.sum" }}
+          paths:
+            - ~\AppData\Local\go-build
+            - ~\go\pkg\mod
 
   e2e-actions:
     executor: golang-ci
