@@ -15,9 +15,12 @@ package http
 
 import "crypto/x509"
 
+// SSLTransportOption has the options of a StrictSSLTransport. transportKey needs every new option too
 type SSLTransportOption struct {
 	TLSDial         TLSDialFunc
 	ServerName      string
 	Certs           []*x509.Certificate
 	URLsToIntercept []string
+	// NoProxy makes the transport ignore the proxy env vars
+	NoProxy bool
 }
