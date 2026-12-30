@@ -20,6 +20,7 @@ import (
 
 	oktetoErrors "github.com/okteto/okteto/pkg/errors"
 	"github.com/okteto/okteto/pkg/model"
+	"github.com/okteto/okteto/pkg/repository"
 )
 
 const (
@@ -88,7 +89,7 @@ func (d *DeployMetadata) toProps() map[string]any {
 		props["error"] = errorCategory(d.Err)
 	}
 	if d.RepoURL != "" {
-		props["repoURL"] = hashString(normalizeRepoURL(d.RepoURL))
+		props["repoURL"] = hashString(repository.NormalizeURL(d.RepoURL))
 	}
 	if d.ManifestSyntax != "" {
 		props["manifestSyntax"] = d.ManifestSyntax
@@ -137,7 +138,7 @@ func (d *DeployStartedMetadata) toProductEventProps() map[string]any {
 		"isRedeploy": d.IsRedeploy,
 	}
 	if d.RepoURL != "" {
-		props["repoURL"] = hashString(normalizeRepoURL(d.RepoURL))
+		props["repoURL"] = hashString(repository.NormalizeURL(d.RepoURL))
 	}
 	if d.WorkflowID != "" {
 		props["workflowID"] = d.WorkflowID

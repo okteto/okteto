@@ -119,8 +119,6 @@ func TestNewDockerfileTranslator(t *testing.T) {
 		name                    string
 		okCtx                   OktetoContextInterface
 		repoURL                 string
-		dockerfilePath          string
-		target                  string
 		expectedTranslatorCount int
 	}{
 		{
@@ -131,8 +129,6 @@ func TestNewDockerfileTranslator(t *testing.T) {
 				registryURL:     "registry.example.com",
 			},
 			repoURL:                 "https://github.com/test/repo",
-			dockerfilePath:          "Dockerfile",
-			target:                  "prod",
 			expectedTranslatorCount: 1,
 		},
 		{
@@ -143,15 +139,13 @@ func TestNewDockerfileTranslator(t *testing.T) {
 				registryURL:     "registry.example.com",
 			},
 			repoURL:                 "https://github.com/test/repo",
-			dockerfilePath:          "Dockerfile",
-			target:                  "dev",
 			expectedTranslatorCount: 1,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			dt, err := newDockerfileTranslator(tt.okCtx, tt.repoURL, tt.dockerfilePath, tt.target, nil)
+			dt, err := newDockerfileTranslator(tt.okCtx, tt.repoURL, nil)
 
 			require.NoError(t, err)
 			require.NotNil(t, dt)
@@ -381,82 +375,11 @@ func TestRegistryTranslator_Translate(t *testing.T) {
 	}
 }
 
-func TestGenerateProjectHash(t *testing.T) {
-	tests := []struct {
-		name               string
-		repositoryURL      string
-		manifestName       string
-		path               string
-		target             string
-		expectedHashLength int
-		comparisonInputs   []string
-		shouldBeDifferent  bool
-	}{
-		{
-			name:               "generates consistent hash for same inputs",
-			repositoryURL:      "https://github.com/test/repo",
-			manifestName:       "Dockerfile",
-			path:               "production",
-			target:             "production",
-			expectedHashLength: 12,
-			comparisonInputs:   []string{"https://github.com/test/repo", "Dockerfile", "production", "production"},
-			shouldBeDifferent:  false,
-		},
-		{
-			name:               "different repos produce different hashes",
-			repositoryURL:      "https://github.com/different/repo",
-			manifestName:       "Dockerfile",
-			path:               "production",
-			target:             "production",
-			expectedHashLength: 12,
-			comparisonInputs:   []string{"https://github.com/test/repo", "Dockerfile", "production", "production"},
-			shouldBeDifferent:  true,
-		},
-		{
-			name:               "different paths produce different hashes",
-			repositoryURL:      "https://github.com/test/repo",
-			manifestName:       "Dockerfile",
-			path:               "development",
-			target:             "development",
-			expectedHashLength: 12,
-			comparisonInputs:   []string{"https://github.com/test/repo", "Dockerfile", "production", "production"},
-			shouldBeDifferent:  true,
-		},
-		{
-			name:               "handles empty values",
-			repositoryURL:      "",
-			manifestName:       "",
-			path:               "",
-			target:             "",
-			expectedHashLength: 12,
-			comparisonInputs:   []string{"https://github.com/test/repo", "Dockerfile", "production", "production"},
-			shouldBeDifferent:  true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			hash := generateProjectHash(tt.repositoryURL, tt.manifestName, tt.path, tt.target)
-
-			assert.Len(t, hash, tt.expectedHashLength)
-			assert.NotEmpty(t, hash)
-
-			// Test consistency
-			hash2 := generateProjectHash(tt.repositoryURL, tt.manifestName, tt.path, tt.target)
-			assert.Equal(t, hash, hash2)
-
-			// Test comparison
-			comparisonHash := generateProjectHash(tt.comparisonInputs[0], tt.comparisonInputs[1], tt.comparisonInputs[2], tt.comparisonInputs[3])
-			assert.Equal(t, tt.shouldBeDifferent, hash != comparisonHash)
-		})
-	}
-}
-
 func TestCacheMountTranslator_Translate(t *testing.T) {
-	cmt := newCacheMountTranslator("https://github.com/test/repo", "Dockerfile", "prod", nil)
+	cmt := newCacheMountTranslator("https://github.com/test/repo", nil)
 	// Override projectHash for predictable test results
-	cmt.hash = func(repositoryURL, manifestName, path, target string) string {
-		return fmt.Sprintf("%s-%s-%s-%s", repositoryURL, manifestName, path, target)
+	cmt.hash = func(repo, folder string) string {
+		return fmt.Sprintf("%s-%s", repo, folder)
 	}
 
 	tests := []struct {
@@ -467,22 +390,22 @@ func TestCacheMountTranslator_Translate(t *testing.T) {
 		{
 			name:     "adds id to cache mount without target",
 			input:    "RUN --mount=type=cache apt-get update",
-			expected: "RUN --mount=id=https://github.com/test/repo-Dockerfile-prod-,type=cache apt-get update",
+			expected: "RUN --mount=id=https://github.com/test/repo-,type=cache apt-get update",
 		},
 		{
 			name:     "adds id with target to cache mount",
 			input:    "RUN --mount=type=cache,target=/root/.cache pip install -r requirements.txt",
-			expected: "RUN --mount=id=https://github.com/test/repo-Dockerfile-prod-/root/.cache,type=cache,target=/root/.cache pip install -r requirements.txt",
+			expected: "RUN --mount=id=https://github.com/test/repo-/root/.cache,type=cache,target=/root/.cache pip install -r requirements.txt",
 		},
 		{
 			name:     "handles complex cache mount with multiple parameters",
 			input:    "RUN --mount=type=cache,target=/var/cache/apt,sharing=locked apt-get update",
-			expected: "RUN --mount=id=https://github.com/test/repo-Dockerfile-prod-/var/cache/apt,type=cache,target=/var/cache/apt,sharing=locked apt-get update",
+			expected: "RUN --mount=id=https://github.com/test/repo-/var/cache/apt,type=cache,target=/var/cache/apt,sharing=locked apt-get update",
 		},
 		{
 			name:     "quoted target is hashed without its quotes",
 			input:    `RUN --mount=type=cache,target="/go/pkg/mod" go mod download`,
-			expected: `RUN --mount=id=https://github.com/test/repo-Dockerfile-prod-/go/pkg/mod,type=cache,target="/go/pkg/mod" go mod download`,
+			expected: `RUN --mount=id=https://github.com/test/repo-/go/pkg/mod,type=cache,target="/go/pkg/mod" go mod download`,
 		},
 		{
 			name:     "leaves non-RUN command unchanged",
@@ -522,17 +445,17 @@ func TestCacheMountTranslator_Translate(t *testing.T) {
 		{
 			name:     "handles multiple cache mounts in single RUN command",
 			input:    "RUN --mount=type=cache,target=./.eslintcache --mount=type=cache,target=./.yarn/cache,sharing=private --mount=type=cache,target=./node_modules,sharing=private yarn install --immutable",
-			expected: "RUN --mount=id=https://github.com/test/repo-Dockerfile-prod-./.eslintcache,type=cache,target=./.eslintcache --mount=id=https://github.com/test/repo-Dockerfile-prod-./.yarn/cache,type=cache,target=./.yarn/cache,sharing=private --mount=id=https://github.com/test/repo-Dockerfile-prod-./node_modules,type=cache,target=./node_modules,sharing=private yarn install --immutable",
+			expected: "RUN --mount=id=https://github.com/test/repo-./.eslintcache,type=cache,target=./.eslintcache --mount=id=https://github.com/test/repo-./.yarn/cache,type=cache,target=./.yarn/cache,sharing=private --mount=id=https://github.com/test/repo-./node_modules,type=cache,target=./node_modules,sharing=private yarn install --immutable",
 		},
 		{
 			name:     "handles multiple cache mounts in single RUN command, some with id",
 			input:    "RUN --mount=id=test,type=cache,target=./.eslintcache --mount=type=cache,target=./.yarn/cache,sharing=private --mount=type=cache,target=./node_modules,sharing=private yarn install --immutable",
-			expected: "RUN --mount=id=test,type=cache,target=./.eslintcache --mount=id=https://github.com/test/repo-Dockerfile-prod-./.yarn/cache,type=cache,target=./.yarn/cache,sharing=private --mount=id=https://github.com/test/repo-Dockerfile-prod-./node_modules,type=cache,target=./node_modules,sharing=private yarn install --immutable",
+			expected: "RUN --mount=id=test,type=cache,target=./.eslintcache --mount=id=https://github.com/test/repo-./.yarn/cache,type=cache,target=./.yarn/cache,sharing=private --mount=id=https://github.com/test/repo-./node_modules,type=cache,target=./node_modules,sharing=private yarn install --immutable",
 		},
 		{
 			name:     "handles one cache mount without id but with uid and gid",
 			input:    "RUN --mount=type=cache,uid=1000,gid=1000,target=./.eslintcache --mount=type=cache,target=./.yarn/cache,sharing=private --mount=type=cache,target=./node_modules,sharing=private yarn install --immutable",
-			expected: "RUN --mount=id=https://github.com/test/repo-Dockerfile-prod-./.eslintcache,type=cache,uid=1000,gid=1000,target=./.eslintcache --mount=id=https://github.com/test/repo-Dockerfile-prod-./.yarn/cache,type=cache,target=./.yarn/cache,sharing=private --mount=id=https://github.com/test/repo-Dockerfile-prod-./node_modules,type=cache,target=./node_modules,sharing=private yarn install --immutable",
+			expected: "RUN --mount=id=https://github.com/test/repo-./.eslintcache,type=cache,uid=1000,gid=1000,target=./.eslintcache --mount=id=https://github.com/test/repo-./.yarn/cache,type=cache,target=./.yarn/cache,sharing=private --mount=id=https://github.com/test/repo-./node_modules,type=cache,target=./node_modules,sharing=private yarn install --immutable",
 		},
 	}
 
@@ -743,9 +666,9 @@ RUN --mount=id=</a>,type=cache,target=/a \
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			cmt := newCacheMountTranslator("https://github.com/test/repo", "Dockerfile", "prod", tt.buildArgs)
-			cmt.hash = func(_, _, _, cacheTarget string) string {
-				return "<" + cacheTarget + ">"
+			cmt := newCacheMountTranslator("https://github.com/test/repo", tt.buildArgs)
+			cmt.hash = func(_, folder string) string {
+				return fmt.Sprintf("<%s>", folder)
 			}
 
 			result := cmt.translate([]byte(tt.dockerfile))
@@ -758,9 +681,9 @@ RUN --mount=id=</a>,type=cache,target=/a \
 func TestDockerfileTranslator_TranslateCacheMountsAndRegistry(t *testing.T) {
 	opener := &mockOpener{files: map[string]*mockFile{}}
 	opener.files["input.dockerfile"] = newMockFile(fmt.Sprintf("FROM %s/base:1\nRUN --mount=type=cache,target=/a \\\n    --mount=type=cache,target=/b true", constants.DevRegistry))
-	cmt := newCacheMountTranslator("https://github.com/test/repo", "Dockerfile", "prod", nil)
-	cmt.hash = func(_, _, _, cacheTarget string) string {
-		return "<" + cacheTarget + ">"
+	cmt := newCacheMountTranslator("https://github.com/test/repo", nil)
+	cmt.hash = func(_, folder string) string {
+		return fmt.Sprintf("<%s>", folder)
 	}
 	dt := &DockerfileTranslator{
 		opener:          opener,
@@ -938,7 +861,6 @@ func TestDockerfileTranslator_Integration(t *testing.T) {
 		dockerfileContent    string
 		okCtx                OktetoContextInterface
 		repoURL              string
-		target               string
 		expectedContains     []string
 		expectedCacheMountID bool
 	}{
@@ -953,7 +875,6 @@ FROM alpine:latest`,
 				registryURL:     "registry.example.com",
 			},
 			repoURL: "https://github.com/test/repo",
-			target:  "prod",
 			expectedContains: []string{
 				"FROM ubuntu:20.04",
 				"FROM alpine:latest",
@@ -975,7 +896,7 @@ FROM alpine:latest`,
 			require.NotEmpty(t, string(inputContent))
 			t.Logf("Input Dockerfile content: %q", string(inputContent))
 
-			dt, err := newDockerfileTranslator(tt.okCtx, tt.repoURL, dockerfilePath, tt.target, nil)
+			dt, err := newDockerfileTranslator(tt.okCtx, tt.repoURL, nil)
 			require.NoError(t, err)
 
 			err = dt.translate(dockerfilePath)

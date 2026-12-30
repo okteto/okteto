@@ -36,7 +36,6 @@ import (
 	"github.com/okteto/okteto/pkg/model"
 	"github.com/okteto/okteto/pkg/okteto"
 	"github.com/okteto/okteto/pkg/registry"
-	"github.com/okteto/okteto/pkg/repository"
 	"github.com/okteto/okteto/pkg/types"
 	"github.com/spf13/afero"
 )
@@ -197,22 +196,13 @@ func GetRegistryConfigFromOktetoConfig(okCtx OktetoContextInterface) *okteto.Con
 func (ob *OktetoBuilder) buildWithOkteto(ctx context.Context, buildOptions *types.BuildOptions, ioCtrl *io.Controller, run buildkit.SolveBuildFn) error {
 	oktetoLog.Infof("building your image using %s connector", ob.connector.GetType())
 
-	repoURL := ""
-	if buildOptions.Manifest != nil && buildOptions.Manifest.ManifestPath != "" {
-		repo := repository.NewRepository(buildOptions.Manifest.ManifestPath)
-		repoURL = repo.GetAnonymizedRepo()
-	}
-	if buildOptions.Manifest != nil && repoURL == "" {
-		repoURL = buildOptions.Manifest.ManifestPath
-	}
-
 	buildOptions.BuildArgs = newOktetoRegistries(ob.OktetoContext).expandBuildArgs(buildOptions.BuildArgs)
 
 	var err error
 	if buildOptions.File != "" {
 		// Preserve the original user-facing path before translation
 		buildOptions.OriginalDockerfile = buildOptions.File
-		buildOptions.File, err = GetDockerfile(buildOptions.File, ob.OktetoContext, repoURL, buildOptions.File, buildOptions.Target, buildOptions.BuildArgs)
+		buildOptions.File, err = GetDockerfile(buildOptions.File, ob.OktetoContext, cacheRepository(buildOptions), buildOptions.BuildArgs)
 		if err != nil {
 			return err
 		}

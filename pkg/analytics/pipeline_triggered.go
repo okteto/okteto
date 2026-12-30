@@ -13,7 +13,11 @@
 
 package analytics
 
-import "context"
+import (
+	"context"
+
+	"github.com/okteto/okteto/pkg/repository"
+)
 
 // DeployPipelineTriggeredMetadata contains the metadata of a deploy_pipeline_triggered event
 type DeployPipelineTriggeredMetadata struct {
@@ -39,7 +43,7 @@ func (m DeployPipelineTriggeredMetadata) toProductEventProps() map[string]any {
 		props["parentWorkflowID"] = m.ParentWorkflowID
 	}
 	if m.RepoURL != "" {
-		props["repoURL"] = hashString(normalizeRepoURL(m.RepoURL))
+		props["repoURL"] = hashString(repository.NormalizeURL(m.RepoURL))
 	}
 	return props
 }

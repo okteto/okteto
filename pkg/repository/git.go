@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -126,7 +127,8 @@ func (r gitRepoController) getRepoURL() (string, error) {
 		}
 	}
 
-	if origin != nil {
+	// a remote can be configured without a URL, for example with only remote.origin.prune
+	if origin != nil && len(origin.Config().URLs) > 0 {
 		return r.sanitiseURL(origin.Config().URLs[0]), nil
 	}
 
@@ -135,6 +137,9 @@ func (r gitRepoController) getRepoURL() (string, error) {
 		return "", fmt.Errorf("failed to get git repo's remote information: %w", err)
 	}
 
+	remotes = slices.DeleteFunc(remotes, func(remote *git.Remote) bool {
+		return len(remote.Config().URLs) == 0
+	})
 	if len(remotes) == 0 {
 		return "", fmt.Errorf("git repo doesn't have any remote")
 	}

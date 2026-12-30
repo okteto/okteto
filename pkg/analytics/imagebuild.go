@@ -16,6 +16,8 @@ package analytics
 import (
 	"context"
 	"time"
+
+	"github.com/okteto/okteto/pkg/repository"
 )
 
 const (
@@ -68,7 +70,7 @@ func (m *ImageBuildMetadata) toProps() map[string]any {
 		props["name"] = hashString(m.Name)
 	}
 	if m.RepoURL != "" {
-		props["repoURL"] = hashString(normalizeRepoURL(m.RepoURL))
+		props["repoURL"] = hashString(repository.NormalizeURL(m.RepoURL))
 	}
 	if d := int(m.BuildkitDuration.Seconds()); d > 0 {
 		props["buildkitDurationSeconds"] = d
