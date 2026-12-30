@@ -1844,3 +1844,92 @@ func TestService_ToDevPortForwards(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []forward.Forward{{Local: 8080, Remote: 80}}, dev.Forward)
 }
+
+func TestLoadStack_OverrideFileWarning(t *testing.T) {
+	baseCompose := `services:
+  app:
+    image: base:1
+volumes:
+  data:
+`
+	tests := []struct {
+		name          string
+		override      *string
+		expectedImage string
+		expectWarning bool
+	}{
+		{
+			name: "host IP port in override",
+			override: ptr.To(`services:
+  app:
+    image: over:2
+    ports:
+      - "127.0.0.1:8080:80"
+`),
+			expectedImage: "base:1",
+			expectWarning: true,
+		},
+		{
+			name: "named volume declared only in base",
+			override: ptr.To(`services:
+  app:
+    image: over:2
+    volumes:
+      - data:/data
+`),
+			expectedImage: "base:1",
+			expectWarning: true,
+		},
+		{
+			name:          "malformed YAML in override",
+			override:      ptr.To("services:\n  app:\n    image: [broken\n"),
+			expectedImage: "base:1",
+			expectWarning: true,
+		},
+		{
+			name: "valid override",
+			override: ptr.To(`services:
+  app:
+    image: over:2
+`),
+			expectedImage: "over:2",
+			expectWarning: false,
+		},
+		{
+			name:          "no override file",
+			override:      nil,
+			expectedImage: "base:1",
+			expectWarning: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			basePath := filepath.Join(dir, "docker-compose.yml")
+			overridePath := filepath.Join(dir, "docker-compose.override.yml")
+			require.NoError(t, os.WriteFile(basePath, []byte(baseCompose), 0600))
+			if tt.override != nil {
+				require.NoError(t, os.WriteFile(overridePath, []byte(*tt.override), 0600))
+			}
+
+			var buf bytes.Buffer
+			prevOut := oktetoLog.GetOutput()
+			oktetoLog.SetOutput(&buf)
+			t.Cleanup(func() {
+				oktetoLog.SetOutput(prevOut)
+			})
+
+			s, err := LoadStack("app", []string{basePath}, false, afero.NewOsFs())
+			require.NoError(t, err)
+			require.Contains(t, s.Services, "app")
+			assert.Equal(t, tt.expectedImage, s.Services["app"].Image)
+
+			if tt.expectWarning {
+				assert.Contains(t, buf.String(), overridePath)
+			} else {
+				assert.NotContains(t, buf.String(), "Ignoring compose override file")
+			}
+		})
+	}
+}

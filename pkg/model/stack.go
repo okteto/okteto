@@ -49,9 +49,10 @@ const (
 )
 
 var (
-	errBadStackName     = "must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character"
-	deprecatedManifests = []string{"stack.yml", "stack.yaml"}
-	errDependsOn        = errors.New("invalid depends_on")
+	errBadStackName         = "must consist of lower case alphanumeric characters or '-', and must start and end with an alphanumeric character"
+	deprecatedManifests     = []string{"stack.yml", "stack.yaml"}
+	errDependsOn            = errors.New("invalid depends_on")
+	errOverrideFileNotFound = errors.New("override file not found")
 
 	stackDeprecationWarningOnce = sync.Once{}
 )
@@ -940,6 +941,8 @@ func getStack(name, manifestPath string, fs afero.Fs) (*Stack, error) {
 	if err == nil {
 		oktetoLog.Info("override file detected. Merging it")
 		stack = stack.Merge(overrideStack)
+	} else if !errors.Is(err, errOverrideFileNotFound) {
+		oktetoLog.Warning("Ignoring compose override file: %s", err)
 	}
 	return stack, nil
 }
@@ -965,11 +968,11 @@ func getOverrideFile(stackPath string, fs afero.Fs) (*Stack, error) {
 		}
 		stack, err := GetStackFromPath("", overridePath, isCompose, fs)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%s: %w", overridePath, err)
 		}
 		return stack, nil
 	}
-	return nil, fmt.Errorf("override file not found")
+	return nil, errOverrideFileNotFound
 }
 
 func loadEnvFiles(svc *Service, svcName string) error {
