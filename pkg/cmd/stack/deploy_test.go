@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/okteto/okteto/pkg/build"
@@ -340,6 +341,131 @@ func Test_deployJob(t *testing.T) {
 
 	_, err = client.BatchV1().Jobs("ns").Get(ctx, "test", metav1.GetOptions{})
 	require.NoError(t, err)
+}
+
+func TestWaitForPodsToBeRunning(t *testing.T) {
+	pod := func(service string, phase apiv1.PodPhase) apiv1.Pod {
+		return apiv1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Labels: map[string]string{
+					model.StackNameLabel:        "stack",
+					model.StackServiceNameLabel: service,
+				},
+			},
+			Status: apiv1.PodStatus{Phase: phase},
+		}
+	}
+	a := pod("a", apiv1.PodRunning)
+	b := pod("b", apiv1.PodRunning)
+	c := pod("c", apiv1.PodRunning)
+
+	tests := []struct {
+		name             string
+		servicesToDeploy []string
+		aReplicas        int32
+		polls            [][]apiv1.Pod
+		wantErr          string
+	}{
+		{
+			name:             "ignores other running services",
+			servicesToDeploy: []string{"a"},
+			aReplicas:        1,
+			polls:            [][]apiv1.Pod{{a, b, c}},
+		},
+		{
+			name:             "waits for the selected service even when another is running",
+			servicesToDeploy: []string{"a"},
+			aReplicas:        1,
+			polls:            [][]apiv1.Pod{{pod("a", apiv1.PodPending), b}, {a, b}},
+		},
+		{
+			name:             "ignores an unselected failed service",
+			servicesToDeploy: []string{"a"},
+			aReplicas:        1,
+			polls:            [][]apiv1.Pod{{a, pod("b", apiv1.PodFailed)}},
+		},
+		{
+			name:             "reports a selected failed service",
+			servicesToDeploy: []string{"a"},
+			aReplicas:        1,
+			polls:            [][]apiv1.Pod{{pod("a", apiv1.PodFailed), b}},
+			wantErr:          "service 'a' has failed. Please check for errors and try again",
+		},
+		{
+			name:             "counts running and succeeded replicas of selected services only",
+			servicesToDeploy: []string{"a", "b"},
+			aReplicas:        2,
+			polls:            [][]apiv1.Pod{{a, a, pod("b", apiv1.PodSucceeded), c}},
+		},
+		{
+			name:             "ignores a failed service outside a multi-service deploy",
+			servicesToDeploy: []string{"a", "b"},
+			aReplicas:        2,
+			polls:            [][]apiv1.Pod{{a, a, pod("b", apiv1.PodSucceeded), pod("c", apiv1.PodFailed)}},
+		},
+		{
+			name:      "nil selection waits for every service",
+			aReplicas: 1,
+			polls:     [][]apiv1.Pod{{a, b, pod("c", apiv1.PodPending)}, {a, b, c}},
+		},
+		{
+			name:             "empty selection reports any failed service",
+			servicesToDeploy: []string{},
+			aReplicas:        1,
+			polls:            [][]apiv1.Pod{{a, pod("b", apiv1.PodFailed), c}},
+			wantErr:          "service 'b' has failed. Please check for errors and try again",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := &model.Stack{
+					Name:      "stack",
+					Namespace: "ns",
+					Services: map[string]*model.Service{
+						"a": {Replicas: tt.aReplicas},
+						"b": {Replicas: 1},
+						"c": {Replicas: 1},
+					},
+				}
+				ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+				defer cancel()
+				client := fake.NewSimpleClientset()
+				polls := 0
+				client.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) {
+					if err := ctx.Err(); err != nil {
+						return true, nil, err
+					}
+					// Keep returning the last snapshot if the wait polls again.
+					items := tt.polls[min(polls, len(tt.polls)-1)]
+					polls++
+					return true, &apiv1.PodList{Items: items}, nil
+				})
+
+				err := waitForPodsToBeRunning(ctx, s, tt.servicesToDeploy, client)
+
+				if tt.wantErr != "" {
+					require.EqualError(t, err, tt.wantErr)
+				} else {
+					require.NoError(t, err)
+				}
+				require.Equal(t, len(tt.polls), polls, "unexpected number of pod lists")
+			})
+		})
+	}
+}
+
+func TestWaitForPodsToBeRunning_CanceledContext(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		client := fake.NewSimpleClientset()
+
+		err := waitForPodsToBeRunning(ctx, &model.Stack{Name: "stack"}, nil, client)
+
+		require.ErrorIs(t, err, context.Canceled)
+		require.Empty(t, client.Actions())
+	})
 }
 
 func TestValidateDefinedServices_undefinedService(t *testing.T) {
